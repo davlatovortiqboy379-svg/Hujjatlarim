@@ -1,0 +1,6 @@
+{
+  "name": "Hujjatlarim",
+  "description": "Shaxsiy hujjatlarni qurilmangizda qulay saqlash, kichraytirib yuklash va ko'rish ilovasi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
