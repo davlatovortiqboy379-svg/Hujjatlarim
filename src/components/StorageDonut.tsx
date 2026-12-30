@@ -4,6 +4,7 @@
  */
 
 import { formatBytes } from '../imageUtils';
+import { useLanguage } from '../i18n';
 
 interface StorageDonutProps {
   usedBytes: number;
@@ -12,6 +13,7 @@ interface StorageDonutProps {
 }
 
 export function StorageDonut({ usedBytes, maxBytes, docCount }: StorageDonutProps) {
+  const { t } = useLanguage();
   const pct = maxBytes > 0 ? Math.min(100, Math.round((usedBytes / maxBytes) * 100)) : 0;
   const radius = 50;
   const circumference = 2 * Math.PI * radius;
@@ -61,7 +63,7 @@ export function StorageDonut({ usedBytes, maxBytes, docCount }: StorageDonutProp
       </div>
 
       <p className="mt-2.5 text-[12.5px] font-medium text-[#646B8E] tabular-nums dark:text-[#B1BAE0]">
-        Jami {docCount} ta hujjat saqlangan
+        {t.filesStored(docCount)}
       </p>
     </div>
   );

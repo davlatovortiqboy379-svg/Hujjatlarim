@@ -18,14 +18,29 @@ import {
   KeyRound,
   UserRound,
   Crown,
+  Loader2,
+  Globe,
+  Lock,
+  ShieldCheck,
+  Eye,
+  EyeOff,
+  Share2,
+  Send,
 } from 'lucide-react';
-import type {
-  FamilyGroup,
-  InviteRecord,
-  MemberRole,
-  UserProfile,
+import {
+  type FamilyGroup,
+  type InviteRecord,
+  type MemberRole,
+  type UserProfile,
 } from '../types';
-import { formatExpiryLabel } from '../permissions';
+import {
+  AUTO_LOCK_OPTIONS,
+  isValidAppLockPassword,
+  verifyAppLockPassword,
+  type AppLockConfig,
+  type AutoLockMinutes,
+} from '../appLock';
+import { useLanguage } from '../i18n';
 
 /* ---------- Umumiy modal qobig'i ---------- */
 
@@ -42,6 +57,7 @@ function ModalShell({
   onClose,
   children,
 }: ModalShellProps) {
+  const { t } = useLanguage();
   const headingId = useId();
 
   useEffect(() => {
@@ -82,7 +98,7 @@ function ModalShell({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Oynani yopish"
+            aria-label={t.closeModalAria}
             className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-[#5B6B82] transition-colors hover:bg-[#EFF3F9] hover:text-[#132033] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] dark:text-[#A3B3CB] dark:hover:bg-[#2E3C56] dark:hover:text-[#F1F5FB]"
           >
             <X className="h-5 w-5" />
@@ -99,16 +115,19 @@ function ModalShell({
 interface CreateGroupModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onCreate: (groupName: string) => void;
+  onCreate: (groupName: string, shareAllDocs: boolean) => void;
 }
 
 export function CreateGroupModal({ isOpen, onClose, onCreate }: CreateGroupModalProps) {
+  const { t } = useLanguage();
   const [name, setName] = useState('');
+  const [shareAllDocs, setShareAllDocs] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setName('');
+      setShareAllDocs(true);
       setError(null);
     }
   }, [isOpen]);
@@ -119,30 +138,29 @@ export function CreateGroupModal({ isOpen, onClose, onCreate }: CreateGroupModal
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) {
-      setError('Iltimos, oila guruhiga nom bering.');
+      setError(t.groupNameRequired);
       return;
     }
-    onCreate(trimmed);
+    onCreate(trimmed, shareAllDocs);
     onClose();
   };
 
   return (
     <ModalShell
-      title="Yangi oila yarating"
+      title={t.createNewFamily}
       accentClass="bg-[#0D9488] dark:bg-[#2DD4BF]"
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         <p className="text-[14px] leading-relaxed text-[#52627A] dark:text-[#A9B9D1]">
-          Guruh yaratganingizdan so‘ng siz avtomatik ravishda guruh egasi (Admin) bo‘lasiz va
-          oila a’zolaringizga taklif havolasi yubora olasiz.
+          {t.createGroupDesc}
         </p>
         <div>
           <label
             htmlFor="family-group-name"
             className="mb-1.5 block text-[13px] font-medium text-[#334155] dark:text-[#D1DCF0]"
           >
-            Oila guruhi nomi <span className="text-[#E11D48] dark:text-[#FB7185]">*</span>
+            {t.groupNameLabel} <span className="text-[#E11D48] dark:text-[#FB7185]">*</span>
           </label>
           <input
             id="family-group-name"
@@ -153,14 +171,24 @@ export function CreateGroupModal({ isOpen, onClose, onCreate }: CreateGroupModal
               setName(e.target.value);
               if (error) setError(null);
             }}
-            placeholder="Masalan: Karimovlar oilasi"
+            placeholder={t.groupNamePlaceholder}
             autoFocus
-            className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 text-[14.5px] text-[#132033] placeholder:text-[#8292A8] focus:border-[#0D9488] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20 dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA] dark:placeholder:text-[#7D90AD] dark:focus:border-[#2DD4BF]"
+            className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 text-[14.5px] text-[#132033] placeholder:text-[#8292A8] transition-colors focus:border-[#0D9488] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0D9488]/20 dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA] dark:placeholder:text-[#7D90AD] dark:focus:border-[#2DD4BF] dark:focus:bg-[#222E44]"
           />
           {error && (
             <p className="mt-1.5 text-[13px] text-[#BE123C] dark:text-[#FDA4AF]">{error}</p>
           )}
         </div>
+
+        <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-[#99F6E4] bg-[#F0FDFA] p-3.5 text-[13px] text-[#0F766E] dark:border-[#1F6F69] dark:bg-[#173F42] dark:text-[#CCFBF1]">
+          <input
+            type="checkbox"
+            checked={shareAllDocs}
+            onChange={(e) => setShareAllDocs(e.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[#0D9488]"
+          />
+          <span className="leading-snug font-medium">{t.groupShareConsentLabel}</span>
+        </label>
 
         <div className="flex items-center justify-end gap-3 pt-2">
           <button
@@ -168,14 +196,14 @@ export function CreateGroupModal({ isOpen, onClose, onCreate }: CreateGroupModal
             onClick={onClose}
             className="min-h-[44px] cursor-pointer rounded-lg px-4 text-[14px] font-medium text-[#475569] hover:bg-[#EFF3F9] dark:text-[#B6C5DC] dark:hover:bg-[#2E3C56]"
           >
-            Bekor qilish
+            {t.cancelBtn}
           </button>
           <button
             type="submit"
             className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-lg bg-[#0F766E] px-5 text-[14px] font-semibold text-white transition-colors hover:bg-[#115E59] dark:bg-[#0D9488] dark:hover:bg-[#14B8A6]"
           >
             <Users className="h-4 w-4" aria-hidden="true" />
-            <span>Guruh yaratish</span>
+            <span>{t.createGroupSubmit}</span>
           </button>
         </div>
       </form>
@@ -191,12 +219,10 @@ interface InviteMemberModalProps {
   invites: InviteRecord[];
   onClose: () => void;
   onCreateInvite: (payload: {
-    contact: string;
     suggestedName?: string;
     role: MemberRole;
-  }) => InviteRecord;
+  }) => Promise<InviteRecord | null>;
   onRevokeInvite: (code: string) => void;
-  onOpenJoinCode: (code: string) => void;
 }
 
 export function InviteMemberModal({
@@ -206,22 +232,22 @@ export function InviteMemberModal({
   onClose,
   onCreateInvite,
   onRevokeInvite,
-  onOpenJoinCode,
 }: InviteMemberModalProps) {
-  const [contact, setContact] = useState('');
+  const { t, lang, formatExpiryLocalized } = useLanguage();
   const [suggestedName, setSuggestedName] = useState('');
   const [role, setRole] = useState<MemberRole>('member');
   const [latestInvite, setLatestInvite] = useState<InviteRecord | null>(null);
-  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
-      setContact('');
       setSuggestedName('');
       setRole('member');
       setLatestInvite(null);
-      setCopiedCode(null);
+      setCopiedKey(null);
+      setCreating(false);
       setError(null);
     }
   }, [isOpen]);
@@ -229,70 +255,133 @@ export function InviteMemberModal({
   if (!isOpen || !group) return null;
 
   const groupInvites = invites.filter((i) => i.groupId === group.id && !i.acceptedByUserId);
+  const activeInvite = latestInvite ?? null;
 
   const buildInviteUrl = (code: string) => {
-    const url = new URL(window.location.href);
+    const url = new URL(window.location.origin + window.location.pathname);
     url.searchParams.set('invite', code);
     return url.toString();
   };
 
-  const handleCopy = async (code: string) => {
+  const buildInviteMessage = (code: string, nameHint?: string) => {
+    const link = buildInviteUrl(code);
+    if (lang === 'en') {
+      const greeting = nameHint ? `Hi ${nameHint}! ` : '';
+      return `${greeting}Join my “${group.name}” family vault in Hujjatlarim:\n\n${link}\n\nInvite code: ${code}\nOpen the link, sign in with Google, and install the app on your phone.`;
+    }
+    if (lang === 'ru') {
+      const greeting = nameHint ? `Привет, ${nameHint}! ` : '';
+      return `${greeting}Присоединяйтесь к семейной группе «${group.name}» в Hujjatlarim:\n\n${link}\n\nКод приглашения: ${code}\nОткройте ссылку, войдите через Google и установите приложение на телефон.`;
+    }
+    const greeting = nameHint ? `Salom ${nameHint}! ` : '';
+    return `${greeting}«${group.name}» oila guruhiga qo'shiling (Hujjatlarim):\n\n${link}\n\nTaklif kodi: ${code}\nHavolani oching, Google bilan kiring va ilovani telefoningizga o'rnatib oling.`;
+  };
+
+  const copyTextSafe = async (text: string, key: string) => {
     try {
-      await navigator.clipboard.writeText(buildInviteUrl(code));
-      setCopiedCode(code);
-      window.setTimeout(() => setCopiedCode(null), 2200);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        throw new Error('Clipboard unavailable');
+      }
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 2200);
     } catch {
-      setCopiedCode(null);
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        setCopiedKey(key);
+        window.setTimeout(() => setCopiedKey(null), 2200);
+      } catch {
+        setCopiedKey(null);
+      }
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleNativeShare = async (inv: InviteRecord) => {
+    const link = buildInviteUrl(inv.code);
+    const text = buildInviteMessage(inv.code, inv.suggestedName);
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: group.name,
+          text,
+          url: link,
+        });
+        return;
+      } catch (err) {
+        // Foydalanuvchi bekor qilgan bo'lsa xato chiqarmaymiz
+        if (err instanceof Error && err.name === 'AbortError') return;
+      }
+    }
+    await copyTextSafe(text, `msg:${inv.code}`);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = contact.trim();
-    if (!trimmed) {
-      setError("Telefon raqami yoki email manzilini kiriting.");
-      return;
-    }
-    const created = onCreateInvite({
-      contact: trimmed,
-      suggestedName: suggestedName.trim() || undefined,
-      role,
-    });
-    setLatestInvite(created);
-    setContact('');
-    setSuggestedName('');
+    setCreating(true);
     setError(null);
+    try {
+      const created = await onCreateInvite({
+        suggestedName: suggestedName.trim() || undefined,
+        role,
+      });
+      if (!created) {
+        setError(t.inviteCreateFailed);
+        return;
+      }
+      setLatestInvite(created);
+      setSuggestedName('');
+    } finally {
+      setCreating(false);
+    }
   };
 
-  const isEmail = (val: string) => val.includes('@');
+  const inviteTelegramUrl = (inv: InviteRecord) => {
+    const url = buildInviteUrl(inv.code);
+    const text =
+      lang === 'en'
+        ? `Join my “${group.name}” family vault in Hujjatlarim! Code: ${inv.code}`
+        : lang === 'ru'
+          ? `Присоединяйтесь к семейной группе «${group.name}» (Hujjatlarim)! Код: ${inv.code}`
+          : `«${group.name}» oila guruhiga qo'shiling (Hujjatlarim)! Kod: ${inv.code}`;
+    return `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(text)}`;
+  };
+
+  const inviteWhatsAppUrl = (inv: InviteRecord) =>
+    `https://wa.me/?text=${encodeURIComponent(buildInviteMessage(inv.code, inv.suggestedName))}`;
+
+  const inviteSmsBody = (inv: InviteRecord) =>
+    buildInviteMessage(inv.code, inv.suggestedName);
+
+  const inviteEmailSubject =
+    lang === 'en'
+      ? `Invite to ${group.name}`
+      : lang === 'ru'
+        ? `Приглашение в ${group.name}`
+        : `${group.name} guruhiga taklif`;
+
+  const inviteEmailBody = (inv: InviteRecord) =>
+    buildInviteMessage(inv.code, inv.suggestedName);
 
   return (
     <ModalShell
-      title="A'zo taklif qilish"
+      title={t.inviteModalTitle}
       accentClass="bg-[#2563EB] dark:bg-[#60A5FA]"
       onClose={onClose}
     >
       <div className="space-y-5">
-        <form onSubmit={handleSubmit} className="space-y-3.5">
-          <div>
-            <label
-              htmlFor="invite-contact"
-              className="mb-1.5 block text-[13px] font-medium text-[#334155] dark:text-[#D1DCF0]"
-            >
-              Telefon raqam yoki email <span className="text-[#E11D48] dark:text-[#FB7185]">*</span>
-            </label>
-            <input
-              id="invite-contact"
-              type="text"
-              value={contact}
-              onChange={(e) => {
-                setContact(e.target.value);
-                if (error) setError(null);
-              }}
-              placeholder="+998 90 123 45 67 yoki ona@example.com"
-              className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 text-[14.5px] text-[#132033] placeholder:text-[#8292A8] focus:border-[#2563EB] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA] dark:placeholder:text-[#7D90AD] dark:focus:border-[#60A5FA]"
-            />
-          </div>
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
+          <p className="text-[13.5px] leading-relaxed text-[#52627A] dark:text-[#A9B9D1]">
+            {t.inviteDesc}
+          </p>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
@@ -300,16 +389,16 @@ export function InviteMemberModal({
                 htmlFor="invite-name"
                 className="mb-1.5 block text-[13px] font-medium text-[#334155] dark:text-[#D1DCF0]"
               >
-                Ism / murojaat (ixtiyoriy)
+                {t.suggestedNameLabel}
               </label>
               <input
                 id="invite-name"
                 type="text"
-                maxLength={40}
+                maxLength={60}
                 value={suggestedName}
                 onChange={(e) => setSuggestedName(e.target.value)}
-                placeholder="Masalan: Oyingiz"
-                className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 text-[14.5px] text-[#132033] placeholder:text-[#8292A8] focus:border-[#2563EB] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA] dark:placeholder:text-[#7D90AD] dark:focus:border-[#60A5FA]"
+                placeholder={t.suggestedNamePlaceholder}
+                className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 text-[14.5px] text-[#132033] placeholder:text-[#8292A8] transition-colors focus:border-[#2563EB] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA] dark:placeholder:text-[#7D90AD] dark:focus:border-[#60A5FA] dark:focus:bg-[#222E44]"
               />
             </div>
 
@@ -318,16 +407,16 @@ export function InviteMemberModal({
                 htmlFor="invite-role"
                 className="mb-1.5 block text-[13px] font-medium text-[#334155] dark:text-[#D1DCF0]"
               >
-                Rol
+                {t.roleLabel}
               </label>
               <select
                 id="invite-role"
                 value={role}
                 onChange={(e) => setRole(e.target.value as MemberRole)}
-                className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 text-[14.5px] font-medium text-[#132033] focus:border-[#2563EB] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA] dark:focus:border-[#60A5FA]"
+                className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 text-[14.5px] font-medium text-[#132033] transition-colors focus:border-[#2563EB] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA] dark:focus:border-[#60A5FA] dark:focus:bg-[#222E44]"
               >
-                <option value="member">A'zo (faqat ruxsat berilganlar)</option>
-                <option value="admin">Admin (hamma narsani boshqaradi)</option>
+                <option value="member">{t.roleMemberOption}</option>
+                <option value="admin">{t.roleAdminOption}</option>
               </select>
             </div>
           </div>
@@ -338,71 +427,137 @@ export function InviteMemberModal({
 
           <button
             type="submit"
-            className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#1D4ED8] px-5 text-[14px] font-semibold text-white transition-colors hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#3B82F6]"
+            disabled={creating}
+            className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#1D4ED8] px-5 text-[14px] font-semibold text-white transition-colors hover:bg-[#1E40AF] disabled:opacity-60 dark:bg-[#2563EB] dark:hover:bg-[#3B82F6]"
           >
-            <UserPlus className="h-4 w-4" aria-hidden="true" />
-            <span>Taklif havolasi yaratish</span>
+            {creating ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <UserPlus className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span>{creating ? t.creatingInviteBtn : t.createInviteBtn}</span>
           </button>
         </form>
 
-        {/* Yangi yaratilgan havola */}
-        {latestInvite && (
-          <div className="space-y-3 rounded-xl border border-[#93C5FD] bg-[#EFF6FF] p-4 dark:border-[#3B5B8C] dark:bg-[#203354]">
-            <div className="flex items-center justify-between gap-2">
+        {/* Yangi yaratilgan havola va tayyor xabar */}
+        {activeInvite && (
+          <div className="space-y-3 rounded-2xl border border-[#93C5FD] bg-[#EFF6FF] p-4 dark:border-[#3B5B8C] dark:bg-[#203354]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-[13.5px] font-semibold text-[#1E3A8A] dark:text-[#93C5FD]">
-                Taklif tayyor · Kod: <span className="font-mono">{latestInvite.code}</span>
+                {t.inviteReady}
+                {activeInvite.suggestedName ? ` · ${activeInvite.suggestedName}` : ''} ·{' '}
+                <span className="font-mono">{activeInvite.code}</span>
               </p>
               <span className="text-[12px] text-[#3B5B8C] dark:text-[#BFDBFE]">
-                {formatExpiryLabel(latestInvite.expiresAt)}
+                {formatExpiryLocalized(activeInvite.expiresAt)}
               </span>
             </div>
-            <p className="break-all rounded-lg bg-white/90 px-3 py-2 font-mono text-[12px] text-[#334155] dark:bg-[#1B2436] dark:text-[#CBD5E1]">
-              {buildInviteUrl(latestInvite.code)}
-            </p>
+
+            <div>
+              <p className="mb-1 text-[12px] font-medium text-[#3B5B8C] dark:text-[#BFDBFE]">
+                {t.inviteReadyMessageHint}
+              </p>
+              <p className="whitespace-pre-line break-words rounded-xl bg-white/95 px-3 py-2.5 text-[12.5px] leading-relaxed text-[#334155] dark:bg-[#1B2436] dark:text-[#CBD5E1]">
+                {buildInviteMessage(activeInvite.code, activeInvite.suggestedName)}
+              </p>
+            </div>
+
+            {/* Asosiy bir bosishda yuborish tugmasi */}
+            <button
+              type="button"
+              onClick={() => void handleNativeShare(activeInvite)}
+              className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#7C3AED] px-4 text-[14px] font-semibold text-white shadow-[0_8px_18px_-6px_rgba(37,99,235,0.55)] transition-transform active:scale-[0.98]"
+            >
+              <Share2 className="h-4 w-4" aria-hidden="true" />
+              <span>{t.shareInviteBtn}</span>
+            </button>
+
+            <div className="grid grid-cols-2 gap-2">
+              <a
+                href={inviteTelegramUrl(activeInvite)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-[#0088CC] px-3 text-[13px] font-semibold text-white transition-opacity hover:opacity-95"
+              >
+                <Send className="h-4 w-4" aria-hidden="true" />
+                <span>Telegram</span>
+              </a>
+
+              <a
+                href={inviteWhatsAppUrl(activeInvite)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-[#16A34A] px-3 text-[13px] font-semibold text-white transition-opacity hover:opacity-95"
+              >
+                <MessageSquare className="h-4 w-4" aria-hidden="true" />
+                <span>WhatsApp</span>
+              </a>
+            </div>
+
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => void handleCopy(latestInvite.code)}
-                className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-lg bg-[#1D4ED8] px-3.5 text-[13px] font-medium text-white hover:bg-[#1E40AF] dark:bg-[#2563EB]"
+                onClick={() =>
+                  void copyTextSafe(
+                    buildInviteMessage(activeInvite.code, activeInvite.suggestedName),
+                    `msg:${activeInvite.code}`
+                  )
+                }
+                className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg bg-[#1D4ED8] px-3 text-[12.5px] font-medium text-white hover:bg-[#1E40AF] dark:bg-[#2563EB]"
               >
-                {copiedCode === latestInvite.code ? (
+                {copiedKey === `msg:${activeInvite.code}` ? (
                   <>
                     <Check className="h-4 w-4" aria-hidden="true" />
-                    <span>Nusxalandi</span>
+                    <span>{t.copiedBtn}</span>
                   </>
                 ) : (
                   <>
                     <Copy className="h-4 w-4" aria-hidden="true" />
-                    <span>Havolani nusxalash</span>
+                    <span>{t.copyMessageBtn}</span>
                   </>
                 )}
               </button>
 
-              {isEmail(latestInvite.contact) ? (
-                <a
-                  href={`mailto:${encodeURIComponent(latestInvite.contact)}?subject=${encodeURIComponent(
-                    `${group.name} guruhiga taklif`
-                  )}&body=${encodeURIComponent(
-                    `Siz «${group.name}» oila hujjatlar guruhiga taklif qilindingiz.\n\nHavola: ${buildInviteUrl(
-                      latestInvite.code
-                    )}\nTaklif kodi: ${latestInvite.code}`
-                  )}`}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#BFDBFE] bg-white px-3.5 text-[13px] font-medium text-[#1D4ED8] hover:bg-[#DBEAFE]/50 dark:border-[#3B5B8C] dark:bg-[#222D42] dark:text-[#93C5FD]"
-                >
-                  <Mail className="h-4 w-4" aria-hidden="true" />
-                  <span>Email orqali yuborish</span>
-                </a>
-              ) : (
-                <a
-                  href={`sms:${encodeURIComponent(latestInvite.contact)}?body=${encodeURIComponent(
-                    `${group.name} guruhiga taklif: ${buildInviteUrl(latestInvite.code)} (kod: ${latestInvite.code})`
-                  )}`}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#BFDBFE] bg-white px-3.5 text-[13px] font-medium text-[#1D4ED8] hover:bg-[#DBEAFE]/50 dark:border-[#3B5B8C] dark:bg-[#222D42] dark:text-[#93C5FD]"
-                >
-                  <MessageSquare className="h-4 w-4" aria-hidden="true" />
-                  <span>SMS yuborish</span>
-                </a>
-              )}
+              <button
+                type="button"
+                onClick={() =>
+                  void copyTextSafe(
+                    buildInviteUrl(activeInvite.code),
+                    `link:${activeInvite.code}`
+                  )
+                }
+                className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border border-[#BFDBFE] bg-white px-3 text-[12.5px] font-medium text-[#1D4ED8] hover:bg-[#DBEAFE]/50 dark:border-[#3B5B8C] dark:bg-[#222D42] dark:text-[#93C5FD]"
+              >
+                {copiedKey === `link:${activeInvite.code}` ? (
+                  <>
+                    <Check className="h-4 w-4" aria-hidden="true" />
+                    <span>{t.copiedBtn}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-4 w-4" aria-hidden="true" />
+                    <span>{t.copyLinkBtn}</span>
+                  </>
+                )}
+              </button>
+
+              <a
+                href={`sms:?body=${encodeURIComponent(inviteSmsBody(activeInvite))}`}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#BFDBFE] bg-white px-3 text-[12.5px] font-medium text-[#1D4ED8] hover:bg-[#DBEAFE]/50 dark:border-[#3B5B8C] dark:bg-[#222D42] dark:text-[#93C5FD]"
+              >
+                <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>SMS</span>
+              </a>
+
+              <a
+                href={`mailto:?subject=${encodeURIComponent(
+                  inviteEmailSubject
+                )}&body=${encodeURIComponent(inviteEmailBody(activeInvite))}`}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#BFDBFE] bg-white px-3 text-[12.5px] font-medium text-[#1D4ED8] hover:bg-[#DBEAFE]/50 dark:border-[#3B5B8C] dark:bg-[#222D42] dark:text-[#93C5FD]"
+              >
+                <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Email</span>
+              </a>
             </div>
           </div>
         )}
@@ -411,7 +566,7 @@ export function InviteMemberModal({
         {groupInvites.length > 0 && (
           <div className="border-t border-[#E5EBF3] pt-4 dark:border-[#31405A]">
             <h3 className="mb-2.5 text-[13px] font-semibold text-[#334155] dark:text-[#C4D0E4]">
-              Kutilayotgan takliflar ({groupInvites.length})
+              {t.pendingInvitesTitle(groupInvites.length)}
             </h3>
             <ul className="divide-y divide-[#EDF2F7] dark:divide-[#31405A]">
               {groupInvites.map((inv) => (
@@ -421,29 +576,45 @@ export function InviteMemberModal({
                 >
                   <div className="min-w-0">
                     <p className="truncate text-[13.5px] font-medium text-[#132033] dark:text-[#F1F5FB]">
-                      {inv.suggestedName ? `${inv.suggestedName} · ` : ''}
-                      {inv.contact}
+                      {inv.suggestedName ?? t.defaultMemberLabel}
                     </p>
                     <p className="text-[12px] text-[#5B6B82] dark:text-[#9AAACA]">
                       <span className="font-mono">{inv.code}</span>
                       <span aria-hidden="true"> · </span>
-                      <span>{inv.role === 'admin' ? 'Admin' : "A'zo"}</span>
+                      <span>{inv.role === 'admin' ? t.roleAdmin : t.roleMember}</span>
                       <span aria-hidden="true"> · </span>
-                      <span>{formatExpiryLabel(inv.expiresAt)}</span>
+                      <span>{formatExpiryLocalized(inv.expiresAt)}</span>
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => onOpenJoinCode(inv.code)}
-                      className="min-h-[34px] cursor-pointer rounded-md bg-[#E6F0FF] px-2.5 text-[12px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] whitespace-nowrap dark:bg-[#243B63] dark:text-[#93C5FD]"
+                      onClick={() => setLatestInvite(inv)}
+                      className="inline-flex min-h-[34px] cursor-pointer items-center gap-1 rounded-md bg-[#0088CC] px-2.5 text-[12px] font-semibold text-white hover:opacity-95 whitespace-nowrap"
                     >
-                      Sinab ko'rish
+                      <Send className="h-3 w-3" aria-hidden="true" />
+                      <span>{t.sendBtn}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copyTextSafe(buildInviteUrl(inv.code), `link:${inv.code}`)
+                      }
+                      className="inline-flex min-h-[34px] cursor-pointer items-center gap-1 rounded-md bg-[#E6F0FF] px-2.5 text-[12px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] whitespace-nowrap dark:bg-[#243B63] dark:text-[#93C5FD]"
+                    >
+                      {copiedKey === `link:${inv.code}` ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {copiedKey === `link:${inv.code}` ? t.copiedBtn : t.linkShortBtn}
+                      </span>
                     </button>
                     <button
                       type="button"
                       onClick={() => onRevokeInvite(inv.code)}
-                      aria-label="Taklifni bekor qilish"
+                      aria-label={t.revokeInviteAria}
                       className="flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-md text-[#64748B] hover:bg-[#FEE2E2] hover:text-[#BE123C] dark:text-[#9AAACA] dark:hover:bg-[#4A2030] dark:hover:text-[#FDA4AF]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -464,99 +635,140 @@ export function InviteMemberModal({
 interface JoinInviteModalProps {
   isOpen: boolean;
   initialCode: string;
-  invites: InviteRecord[];
+  defaultMemberName: string;
   onClose: () => void;
+  onLookupInvite: (code: string) => Promise<InviteRecord | null>;
   onAcceptInvite: (payload: {
     code: string;
     memberName: string;
-    contact?: string;
-  }) => { ok: boolean; error?: string };
+    shareAllDocs: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export function JoinInviteModal({
   isOpen,
   initialCode,
-  invites,
+  defaultMemberName,
   onClose,
+  onLookupInvite,
   onAcceptInvite,
 }: JoinInviteModalProps) {
+  const { t } = useLanguage();
   const [code, setCode] = useState(initialCode);
-  const [memberName, setMemberName] = useState('');
-  const [contact, setContact] = useState('');
+  const [memberName, setMemberName] = useState(defaultMemberName);
+  const [shareAllDocs, setShareAllDocs] = useState(true);
+  const [matchedInvite, setMatchedInvite] = useState<InviteRecord | null>(null);
+  const [lookingUp, setLookingUp] = useState(false);
+  const [joining, setJoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setCode(initialCode);
-    const matched = invites.find(
-      (i) => i.code.toUpperCase() === initialCode.trim().toUpperCase() && !i.acceptedByUserId
-    );
-    setMemberName(matched?.suggestedName ?? '');
-    setContact(matched?.contact ?? '');
+    setMemberName(defaultMemberName);
+    setShareAllDocs(true);
+    setMatchedInvite(null);
     setError(null);
-  }, [isOpen, initialCode, invites]);
+  }, [isOpen, initialCode, defaultMemberName]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const clean = code.trim().toUpperCase();
+    if (clean.length < 6) {
+      setMatchedInvite(null);
+      return;
+    }
+    let cancelled = false;
+    setLookingUp(true);
+    void onLookupInvite(clean).then((found) => {
+      if (cancelled) return;
+      setLookingUp(false);
+      if (found && !found.acceptedByUserId) {
+        setMatchedInvite(found);
+        if (found.suggestedName && !memberName.trim()) {
+          setMemberName(found.suggestedName);
+        }
+      } else {
+        setMatchedInvite(null);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, code]);
 
   if (!isOpen) return null;
 
-  const matchedInvite = invites.find(
-    (i) => i.code.toUpperCase() === code.trim().toUpperCase() && !i.acceptedByUserId
-  );
-
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!code.trim()) {
-      setError('Taklif kodini kiriting.');
+      setError(t.joinErrCode);
       return;
     }
     if (!memberName.trim()) {
-      setError("Iltimos, ismingizni kiriting.");
+      setError(t.joinErrName);
       return;
     }
-    const res = onAcceptInvite({
-      code: code.trim().toUpperCase(),
-      memberName: memberName.trim(),
-      contact: contact.trim() || undefined,
-    });
-    if (!res.ok) {
-      setError(res.error ?? "Taklifni qabul qilib bo'lmadi.");
-      return;
+    setJoining(true);
+    setError(null);
+    try {
+      const res = await onAcceptInvite({
+        code: code.trim().toUpperCase(),
+        memberName: memberName.trim(),
+        shareAllDocs,
+      });
+      if (!res.ok) {
+        setError(res.error ?? t.joinErrFailed);
+        return;
+      }
+      onClose();
+    } finally {
+      setJoining(false);
     }
-    onClose();
   };
 
   return (
     <ModalShell
-      title="Oila guruhiga qo'shilish"
+      title={t.joinModalTitle}
       accentClass="bg-[#7C3AED] dark:bg-[#A78BFA]"
       onClose={onClose}
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
         <div>
           <label
             htmlFor="join-code"
             className="mb-1.5 block text-[13px] font-medium text-[#334155] dark:text-[#D1DCF0]"
           >
-            Taklif kodi <span className="text-[#E11D48] dark:text-[#FB7185]">*</span>
+            {t.joinCodeLabel} <span className="text-[#E11D48] dark:text-[#FB7185]">*</span>
           </label>
           <input
             id="join-code"
             type="text"
-            maxLength={10}
+            maxLength={16}
             value={code}
             onChange={(e) => {
-              setCode(e.target.value.toUpperCase());
+              setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''));
               if (error) setError(null);
             }}
-            placeholder="Masalan: K7M4P9"
-            className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 font-mono text-[15px] tracking-wider text-[#132033] uppercase focus:border-[#7C3AED] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/20 dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA]"
+            placeholder={t.joinCodePlaceholder}
+            className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 font-mono text-[15px] tracking-wider text-[#132033] placeholder:text-[#8292A8] uppercase transition-colors focus:border-[#7C3AED] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/20 dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA] dark:placeholder:text-[#7D90AD] dark:focus:border-[#A78BFA] dark:focus:bg-[#222E44]"
           />
+          {lookingUp && (
+            <p className="mt-1.5 flex items-center gap-1.5 text-[12px] text-[#64748B]">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              {t.checkingInvite}
+            </p>
+          )}
         </div>
 
         {matchedInvite && (
           <div className="rounded-xl border border-[#C4B5FD] bg-[#F5F3FF] px-3.5 py-2.5 text-[13.5px] text-[#4C1D95] dark:border-[#5A4796] dark:bg-[#2E2552] dark:text-[#DDD6FE]">
-            Guruh: <strong>{matchedInvite.groupName}</strong> · Rol:{' '}
-            <strong>{matchedInvite.role === 'admin' ? 'Admin' : "A'zo"}</strong> · Taklif
-            qildi: {matchedInvite.invitedByName}
+            {t.joinPreview(
+              matchedInvite.groupName,
+              matchedInvite.role === 'admin' ? t.roleAdmin : t.roleMember,
+              matchedInvite.invitedByName
+            )}
           </div>
         )}
 
@@ -565,38 +777,32 @@ export function JoinInviteModal({
             htmlFor="join-name"
             className="mb-1.5 block text-[13px] font-medium text-[#334155] dark:text-[#D1DCF0]"
           >
-            Sizning ismingiz <span className="text-[#E11D48] dark:text-[#FB7185]">*</span>
+            {t.displayNameInGroupLabel}{' '}
+            <span className="text-[#E11D48] dark:text-[#FB7185]">*</span>
           </label>
           <input
             id="join-name"
             type="text"
-            maxLength={40}
+            maxLength={60}
             value={memberName}
             onChange={(e) => {
               setMemberName(e.target.value);
               if (error) setError(null);
             }}
-            placeholder="Masalan: Oyingiz yoki Dilnoza"
-            className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 text-[14.5px] text-[#132033] focus:border-[#7C3AED] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/20 dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA]"
+            placeholder={t.displayNamePlaceholder}
+            className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 text-[14.5px] text-[#132033] placeholder:text-[#8292A8] transition-colors focus:border-[#7C3AED] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/20 dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA] dark:placeholder:text-[#7D90AD] dark:focus:border-[#A78BFA] dark:focus:bg-[#222E44]"
           />
         </div>
 
-        <div>
-          <label
-            htmlFor="join-contact"
-            className="mb-1.5 block text-[13px] font-medium text-[#334155] dark:text-[#D1DCF0]"
-          >
-            Telefon yoki email (ixtiyoriy)
-          </label>
+        <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-[#C4B5FD] bg-[#F5F3FF] p-3.5 text-[13px] text-[#4C1D95] dark:border-[#5A4796] dark:bg-[#2E2552] dark:text-[#DDD6FE]">
           <input
-            id="join-contact"
-            type="text"
-            value={contact}
-            onChange={(e) => setContact(e.target.value)}
-            placeholder="+998 90 ... yoki email"
-            className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 text-[14.5px] text-[#132033] focus:border-[#7C3AED] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/20 dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA]"
+            type="checkbox"
+            checked={shareAllDocs}
+            onChange={(e) => setShareAllDocs(e.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[#7C3AED]"
           />
-        </div>
+          <span className="leading-snug font-medium">{t.groupShareConsentLabel}</span>
+        </label>
 
         {error && (
           <p className="text-[13px] text-[#BE123C] dark:text-[#FDA4AF]">{error}</p>
@@ -608,14 +814,19 @@ export function JoinInviteModal({
             onClick={onClose}
             className="min-h-[44px] cursor-pointer rounded-lg px-4 text-[14px] font-medium text-[#475569] hover:bg-[#EFF3F9] dark:text-[#B6C5DC] dark:hover:bg-[#2E3C56]"
           >
-            Bekor qilish
+            {t.cancelBtn}
           </button>
           <button
             type="submit"
-            className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-lg bg-[#6D28D9] px-5 text-[14px] font-semibold text-white hover:bg-[#5B21B6] dark:bg-[#7C3AED] dark:hover:bg-[#8B5CF6]"
+            disabled={joining}
+            className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-lg bg-[#6D28D9] px-5 text-[14px] font-semibold text-white hover:bg-[#5B21B6] disabled:opacity-60 dark:bg-[#7C3AED] dark:hover:bg-[#8B5CF6]"
           >
-            <KeyRound className="h-4 w-4" aria-hidden="true" />
-            <span>Qo'shilish</span>
+            {joining ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <KeyRound className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span>{joining ? t.joiningBtn : t.joinBtn}</span>
           </button>
         </div>
       </form>
@@ -635,6 +846,7 @@ interface ManageGroupModalProps {
   onLeaveGroup: () => void;
   onDeleteGroup: () => void;
   onOpenInvite: () => void;
+  onToggleShareAllDocs: (enabled: boolean) => void;
 }
 
 export function ManageGroupModal({
@@ -647,7 +859,9 @@ export function ManageGroupModal({
   onLeaveGroup,
   onDeleteGroup,
   onOpenInvite,
+  onToggleShareAllDocs,
 }: ManageGroupModalProps) {
+  const { t } = useLanguage();
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -662,29 +876,64 @@ export function ManageGroupModal({
 
   useEffect(() => {
     if (!confirmRemoveId && !confirmLeave && !confirmDelete) return;
-    const t = window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       setConfirmRemoveId(null);
       setConfirmLeave(false);
       setConfirmDelete(false);
     }, 4000);
-    return () => window.clearTimeout(t);
+    return () => window.clearTimeout(timer);
   }, [confirmRemoveId, confirmLeave, confirmDelete]);
 
   if (!isOpen || !group) return null;
 
   const myMember = group.members.find((m) => m.userId === currentUserId);
   const isAdmin = myMember?.role === 'admin';
+  const myShareEnabled = myMember ? myMember.shareAllDocs !== false : true;
 
   return (
     <ModalShell
-      title={`${group.name} — a'zolar`}
+      title={t.manageGroupTitle(group.name)}
       accentClass="bg-[#0D9488] dark:bg-[#2DD4BF]"
       onClose={onClose}
     >
       <div className="space-y-5">
+        {/* Bitta umumiy guruh ruxsati */}
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 ${
+            myShareEnabled
+              ? 'border-[#5EEAD4] bg-[#F0FDFA] text-[#0F766E] dark:border-[#1F6F69] dark:bg-[#173F42] dark:text-[#CCFBF1]'
+              : 'border-[#DCE4F0] bg-[#F8FAFD] text-[#334155] dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#E2E8F0]'
+          }`}
+        >
+          <div className="min-w-0 flex-1">
+            <p className="flex items-center gap-2 text-[14px] font-semibold">
+              {myShareEnabled ? (
+                <Share2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
+              )}
+              <span>{t.groupShareTitle}</span>
+            </p>
+            <p className="mt-1 text-[12.5px] leading-relaxed opacity-85">
+              {t.groupShareDesc}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onToggleShareAllDocs(!myShareEnabled)}
+            className={`inline-flex min-h-[38px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-[13px] font-semibold whitespace-nowrap transition-colors ${
+              myShareEnabled
+                ? 'bg-white text-[#BE123C] shadow-sm hover:bg-[#FFF1F2] dark:bg-[#222D42] dark:text-[#FDA4AF]'
+                : 'bg-[#0D9488] text-white hover:bg-[#0F766E] dark:bg-[#14B8A6] dark:text-[#082F2C]'
+            }`}
+          >
+            <span>{myShareEnabled ? t.groupShareOffBtn : t.groupShareOnBtn}</span>
+          </button>
+        </div>
+
         <div className="flex items-center justify-between gap-3">
           <p className="text-[13.5px] text-[#52627A] dark:text-[#A9B9D1]">
-            Jami {group.members.length} nafar a'zo
+            {t.totalMembers(group.members.length)}
           </p>
           {isAdmin && (
             <button
@@ -696,7 +945,7 @@ export function ManageGroupModal({
               className="inline-flex min-h-[38px] cursor-pointer items-center gap-1.5 rounded-lg bg-[#1D4ED8] px-3.5 text-[13px] font-medium text-white hover:bg-[#1E40AF] dark:bg-[#2563EB]"
             >
               <UserPlus className="h-4 w-4" aria-hidden="true" />
-              <span>A'zo taklif qilish</span>
+              <span>{t.inviteMemberBtn}</span>
             </button>
           )}
         </div>
@@ -706,6 +955,7 @@ export function ManageGroupModal({
             const isSelf = member.userId === currentUserId;
             const isOwner = member.userId === group.ownerId;
             const isConfirming = confirmRemoveId === member.userId;
+            const memberSharing = member.shareAllDocs !== false;
 
             return (
               <li
@@ -717,39 +967,43 @@ export function ManageGroupModal({
                     <span className="truncate">{member.name}</span>
                     {isSelf && (
                       <span className="text-[12px] font-normal text-[#52627A] dark:text-[#9AAACA]">
-                        (siz)
+                        {t.youSuffix}
                       </span>
                     )}
                     {isOwner && (
                       <Crown
                         className="h-3.5 w-3.5 shrink-0 text-[#D97706] dark:text-[#FBBF24]"
-                        aria-label="Guruh egasi"
+                        aria-label={t.groupOwnerAria}
                       />
                     )}
                   </p>
-                  <p className="text-[12.5px] text-[#5B6B82] dark:text-[#9AAACA]">
-                    <span>{member.role === 'admin' ? 'Admin' : "A'zo"}</span>
-                    {member.contact && (
-                      <>
-                        <span aria-hidden="true"> · </span>
-                        <span>{member.contact}</span>
-                      </>
-                    )}
+                  <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[12.5px] text-[#5B6B82] dark:text-[#9AAACA]">
+                    <span>{member.role === 'admin' ? t.roleAdmin : t.roleMember}</span>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className={
+                        memberSharing
+                          ? 'font-medium text-[#0F766E] dark:text-[#5EEAD4]'
+                          : 'font-medium text-[#64748B] dark:text-[#9AAACA]'
+                      }
+                    >
+                      {memberSharing ? t.groupShareOnBadge : t.groupShareOffBadge}
+                    </span>
                   </p>
                 </div>
 
                 {isAdmin && !isSelf && !isOwner && (
                   <div className="flex items-center gap-2">
                     <select
-                      aria-label={`${member.name} roli`}
+                      aria-label={`${member.name} ${t.roleLabel}`}
                       value={member.role}
                       onChange={(e) =>
                         onChangeRole(member.userId, e.target.value as MemberRole)
                       }
-                      className="min-h-[36px] rounded-lg border border-[#CDD7E5] bg-white px-2.5 text-[12.5px] font-medium text-[#132033] dark:border-[#3A4B69] dark:bg-[#222D42] dark:text-[#EDF2FA]"
+                      className="min-h-[36px] rounded-lg border border-[#CDD7E5] bg-white px-2.5 text-[12.5px] font-medium text-[#132033] transition-colors focus:border-[#0D9488] focus:bg-white focus:outline-none dark:border-[#3A4B69] dark:bg-[#222D42] dark:text-[#EDF2FA] dark:focus:bg-[#2A3650]"
                     >
-                      <option value="member">A'zo</option>
-                      <option value="admin">Admin</option>
+                      <option value="member">{t.roleMember}</option>
+                      <option value="admin">{t.roleAdmin}</option>
                     </select>
 
                     <button
@@ -771,10 +1025,10 @@ export function ManageGroupModal({
                       {isConfirming ? (
                         <>
                           <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Yana bosing</span>
+                          <span>{t.confirmDeleteBtn}</span>
                         </>
                       ) : (
-                        <span>Chiqarish</span>
+                        <span>{t.removeMemberBtn}</span>
                       )}
                     </button>
                   </div>
@@ -802,7 +1056,7 @@ export function ManageGroupModal({
             }`}
           >
             <LogOut className="h-4 w-4" aria-hidden="true" />
-            <span>{confirmLeave ? 'Yana bosing' : 'Guruhdan chiqish'}</span>
+            <span>{confirmLeave ? t.confirmDeleteBtn : t.leaveGroupBtn}</span>
           </button>
 
           {isAdmin && (
@@ -823,7 +1077,7 @@ export function ManageGroupModal({
               }`}
             >
               <Trash2 className="h-4 w-4" aria-hidden="true" />
-              <span>{confirmDelete ? 'Yana bosing' : "Guruhni o'chirish"}</span>
+              <span>{confirmDelete ? t.confirmDeleteBtn : t.deleteGroupBtn}</span>
             </button>
           )}
         </div>
@@ -832,37 +1086,74 @@ export function ManageGroupModal({
   );
 }
 
-/* ---------- 5. Akkaunt / Profil almashtirish ---------- */
+/* ---------- 5. Akkaunt / Profil va til almashtirish ---------- */
 
 interface AccountModalProps {
   isOpen: boolean;
   users: UserProfile[];
   currentUserId: string;
+  userEmail?: string | null;
+  appLockConfig: AppLockConfig | null;
   onClose: () => void;
-  onSwitchUser: (userId: string) => void;
   onUpdateProfile: (name: string, contact?: string) => void;
+  onSaveAppLock: (
+    password: string,
+    autoLockMinutes: AutoLockMinutes
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateAppLockTimeout: (
+    autoLockMinutes: AutoLockMinutes
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onRemoveAppLock: () => Promise<{ ok: boolean; error?: string }>;
+  onResetAppLockViaGoogle: () => Promise<{ ok: boolean; error?: string }>;
+  onLockNow: () => void;
   onOpenJoinInvite: () => void;
+  onSignOut: () => void;
 }
 
 export function AccountModal({
   isOpen,
   users,
   currentUserId,
+  userEmail,
+  appLockConfig,
   onClose,
-  onSwitchUser,
   onUpdateProfile,
+  onSaveAppLock,
+  onUpdateAppLockTimeout,
+  onRemoveAppLock,
+  onResetAppLockViaGoogle,
+  onLockNow,
   onOpenJoinInvite,
+  onSignOut,
 }: AccountModalProps) {
+  const { lang, setLang, t } = useLanguage();
   const currentUser = users.find((u) => u.id === currentUserId);
   const [name, setName] = useState(currentUser?.name ?? '');
   const [contact, setContact] = useState(currentUser?.contact ?? '');
+  const [lockMode, setLockMode] = useState<'idle' | 'set' | 'change' | 'disable'>('idle');
+  const [currentPwd, setCurrentPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [showPwd, setShowPwd] = useState(false);
+  const [timeoutMins, setTimeoutMins] = useState<AutoLockMinutes>(
+    appLockConfig?.autoLockMinutes ?? 5
+  );
+  const [lockBusy, setLockBusy] = useState(false);
+  const [lockError, setLockError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen && currentUser) {
       setName(currentUser.name);
       setContact(currentUser.contact ?? '');
+      setLockMode('idle');
+      setCurrentPwd('');
+      setNewPwd('');
+      setConfirmPwd('');
+      setShowPwd(false);
+      setLockError(null);
+      setTimeoutMins(appLockConfig?.autoLockMinutes ?? 5);
     }
-  }, [isOpen, currentUser]);
+  }, [isOpen, currentUser, appLockConfig]);
 
   if (!isOpen || !currentUser) return null;
 
@@ -873,28 +1164,188 @@ export function AccountModal({
     onClose();
   };
 
+  const resetLockForm = () => {
+    setLockMode('idle');
+    setCurrentPwd('');
+    setNewPwd('');
+    setConfirmPwd('');
+    setLockError(null);
+    setShowPwd(false);
+  };
+
+  const handleSaveLock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLockError(null);
+
+    if (lockMode === 'change' && appLockConfig) {
+      if (!currentPwd) {
+        setLockError(t.appLockEmptyError);
+        return;
+      }
+    }
+    if (!isValidAppLockPassword(newPwd)) {
+      setLockError(t.appLockMinError);
+      return;
+    }
+    if (newPwd !== confirmPwd) {
+      setLockError(t.appLockMismatchError);
+      return;
+    }
+
+    setLockBusy(true);
+    try {
+      if (lockMode === 'change' && appLockConfig) {
+        const match = await verifyAppLockPassword(currentPwd, appLockConfig);
+        if (!match) {
+          setLockError(t.appLockWrongError);
+          return;
+        }
+      }
+      const res = await onSaveAppLock(newPwd, timeoutMins);
+      if (res.ok) {
+        resetLockForm();
+      } else if (res.error) {
+        setLockError(res.error);
+      }
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleDisableLock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!appLockConfig) return;
+    setLockError(null);
+    if (!currentPwd) {
+      setLockError(t.appLockEmptyError);
+      return;
+    }
+
+    setLockBusy(true);
+    try {
+      const match = await verifyAppLockPassword(currentPwd, appLockConfig);
+      if (!match) {
+        setLockError(t.appLockWrongError);
+        return;
+      }
+      const res = await onRemoveAppLock();
+      if (res.ok) {
+        resetLockForm();
+      } else if (res.error) {
+        setLockError(res.error);
+      }
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleTimeoutChange = async (next: AutoLockMinutes) => {
+    setTimeoutMins(next);
+    if (!appLockConfig) return;
+    setLockBusy(true);
+    setLockError(null);
+    try {
+      const res = await onUpdateAppLockTimeout(next);
+      if (!res.ok && res.error) setLockError(res.error);
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleGoogleReset = async () => {
+    setLockBusy(true);
+    setLockError(null);
+    try {
+      const res = await onResetAppLockViaGoogle();
+      if (res.ok) {
+        resetLockForm();
+      } else if (res.error) {
+        setLockError(res.error);
+      }
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
   return (
     <ModalShell
-      title="Akkaunt va profillar"
+      title={t.accountModalTitle}
       accentClass="bg-[#4F46E5] dark:bg-[#818CF8]"
       onClose={onClose}
     >
       <div className="space-y-5">
+        {userEmail && (
+          <div className="flex items-center gap-2.5 rounded-xl bg-[#EEF2FF] px-3.5 py-2.5 text-[13px] text-[#3730A3] dark:bg-[#313870] dark:text-[#C7D2FE]">
+            <UserRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="truncate font-medium">{userEmail}</span>
+          </div>
+        )}
+
+        {/* Til tanlash: O'zbekcha, Русский, English */}
+        <div>
+          <span className="mb-1.5 flex items-center gap-1.5 text-[13px] font-medium text-[#334155] dark:text-[#D1DCF0]">
+            <Globe className="h-4 w-4 text-[#4F46E5] dark:text-[#A5B4FC]" aria-hidden="true" />
+            <span>{t.languageLabel}</span>
+          </span>
+          <div
+            role="group"
+            aria-label={t.languageLabel}
+            className="grid grid-cols-3 gap-1.5 rounded-xl border border-[#DCE3EE] bg-[#F5F7FF] p-1 dark:border-[#3A4B69] dark:bg-[#1B2436]"
+          >
+            <button
+              type="button"
+              onClick={() => setLang('uz')}
+              aria-pressed={lang === 'uz'}
+              className={`min-h-[40px] cursor-pointer rounded-lg text-[13px] font-semibold transition-all ${
+                lang === 'uz'
+                  ? 'bg-gradient-to-r from-[#2563EB] to-[#4F46E5] text-white shadow-sm'
+                  : 'text-[#475569] hover:text-[#132033] dark:text-[#B6C5DC] dark:hover:text-white'
+              }`}
+            >
+              {t.langUz}
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang('ru')}
+              aria-pressed={lang === 'ru'}
+              className={`min-h-[40px] cursor-pointer rounded-lg text-[13px] font-semibold transition-all ${
+                lang === 'ru'
+                  ? 'bg-gradient-to-r from-[#0D9488] to-[#0284C7] text-white shadow-sm'
+                  : 'text-[#475569] hover:text-[#132033] dark:text-[#B6C5DC] dark:hover:text-white'
+              }`}
+            >
+              {t.langRu}
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang('en')}
+              aria-pressed={lang === 'en'}
+              className={`min-h-[40px] cursor-pointer rounded-lg text-[13px] font-semibold transition-all ${
+                lang === 'en'
+                  ? 'bg-gradient-to-r from-[#7C3AED] to-[#EC4899] text-white shadow-sm'
+                  : 'text-[#475569] hover:text-[#132033] dark:text-[#B6C5DC] dark:hover:text-white'
+              }`}
+            >
+              {t.langEn}
+            </button>
+          </div>
+        </div>
+
         <form onSubmit={handleSave} className="space-y-3.5">
           <div>
             <label
               htmlFor="account-name"
               className="mb-1.5 block text-[13px] font-medium text-[#334155] dark:text-[#D1DCF0]"
             >
-              Ismingiz
+              {t.yourNameLabel}
             </label>
             <input
               id="account-name"
               type="text"
-              maxLength={40}
+              maxLength={60}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 text-[14.5px] text-[#132033] focus:border-[#4F46E5] focus:bg-white focus:outline-none dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA]"
+              className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 text-[14.5px] text-[#132033] placeholder:text-[#8292A8] transition-colors focus:border-[#4F46E5] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/20 dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA] dark:placeholder:text-[#7D90AD] dark:focus:border-[#818CF8] dark:focus:bg-[#222E44] dark:focus:ring-[#818CF8]/25"
             />
           </div>
           <div>
@@ -902,61 +1353,314 @@ export function AccountModal({
               htmlFor="account-contact"
               className="mb-1.5 block text-[13px] font-medium text-[#334155] dark:text-[#D1DCF0]"
             >
-              Telefon yoki email (ixtiyoriy)
+              {t.phoneOptionalLabel}
             </label>
             <input
               id="account-contact"
               type="text"
+              maxLength={80}
               value={contact}
               onChange={(e) => setContact(e.target.value)}
-              placeholder="+998 90 ... yoki email"
-              className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 text-[14.5px] text-[#132033] focus:border-[#4F46E5] focus:bg-white focus:outline-none dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA]"
+              placeholder="+998 90 ..."
+              className="min-h-[44px] w-full rounded-lg border border-[#CDD7E5] bg-[#F8FAFD] px-3.5 text-[14.5px] text-[#132033] placeholder:text-[#8292A8] transition-colors focus:border-[#4F46E5] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/20 dark:border-[#3A4B69] dark:bg-[#1B2436] dark:text-[#EDF2FA] dark:placeholder:text-[#7D90AD] dark:focus:border-[#818CF8] dark:focus:bg-[#222E44] dark:focus:ring-[#818CF8]/25"
             />
           </div>
           <button
             type="submit"
             className="min-h-[42px] w-full cursor-pointer rounded-lg bg-[#4338CA] px-4 text-[14px] font-semibold text-white hover:bg-[#3730A3] dark:bg-[#4F46E5]"
           >
-            Profilni saqlash
+            {t.saveProfileBtn}
           </button>
         </form>
 
-        {users.length > 1 && (
-          <div className="border-t border-[#E5EBF3] pt-4 dark:border-[#31405A]">
-            <h3 className="mb-2 text-[13px] font-semibold text-[#334155] dark:text-[#C4D0E4]">
-              Shu qurilmadagi profillar
-            </h3>
-            <ul className="space-y-1.5">
-              {users.map((u) => {
-                const isCurrent = u.id === currentUserId;
-                return (
-                  <li key={u.id}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSwitchUser(u.id);
-                        onClose();
-                      }}
-                      className={`flex min-h-[42px] w-full cursor-pointer items-center justify-between rounded-lg px-3.5 text-left text-[14px] transition-colors ${
-                        isCurrent
-                          ? 'bg-[#E9ECFF] font-semibold text-[#4338CA] dark:bg-[#282F5E] dark:text-[#A5B4FC]'
-                          : 'bg-[#F8FAFD] font-medium text-[#334155] hover:bg-[#EFF3F9] dark:bg-[#1B2436] dark:text-[#C4D0E4] dark:hover:bg-[#2B3852]'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2">
-                        <UserRound className="h-4 w-4" aria-hidden="true" />
-                        <span>{u.name}</span>
-                      </span>
-                      {isCurrent && <span className="text-[12px]">Faol</span>}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+        {/* Ixtiyoriy kirish paroli (App Lock) */}
+        <div className="space-y-3 rounded-2xl border border-[#DCE2F5] bg-[#F5F7FF] p-3.5 dark:border-[#3A4B69] dark:bg-[#1B2436]">
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                  appLockConfig
+                    ? 'bg-[#D1FAE5] text-[#059669] dark:bg-[#195046] dark:text-[#6EE7B7]'
+                    : 'bg-[#E0E7FF] text-[#4338CA] dark:bg-[#313870] dark:text-[#C7D2FE]'
+                }`}
+              >
+                {appLockConfig ? (
+                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Lock className="h-4 w-4" aria-hidden="true" />
+                )}
+              </span>
+              <div className="min-w-0">
+                <p className="text-[13.5px] font-semibold text-[#1A1D38] dark:text-white">
+                  {t.appLockSectionTitle}
+                </p>
+                <p
+                  className={`text-[11.5px] font-medium ${
+                    appLockConfig
+                      ? 'text-[#059669] dark:text-[#6EE7B7]'
+                      : 'text-[#646B8E] dark:text-[#98A3CF]'
+                  }`}
+                >
+                  {appLockConfig ? t.appLockStatusOn : t.appLockStatusOff}
+                </p>
+              </div>
+            </div>
+            {appLockConfig && lockMode === 'idle' && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onLockNow();
+                }}
+                className="inline-flex min-h-[34px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[#C7D2FE] bg-white px-2.5 text-[12px] font-semibold text-[#4338CA] hover:bg-[#EEF2FF] dark:border-[#4B5694] dark:bg-[#2A3163] dark:text-[#C7D2FE]"
+              >
+                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.appLockNowBtn}</span>
+              </button>
+            )}
           </div>
-        )}
 
-        <div className="border-t border-[#E5EBF3] pt-4 dark:border-[#31405A]">
+          <p className="text-[12px] leading-relaxed text-[#646B8E] dark:text-[#A5B0DA]">
+            {t.appLockOptionalHint}
+          </p>
+
+          {appLockConfig && lockMode === 'idle' && (
+            <div className="space-y-2.5">
+              <div>
+                <label
+                  htmlFor="account-autolock"
+                  className="mb-1 block text-[12px] font-medium text-[#334155] dark:text-[#D1DCF0]"
+                >
+                  {t.appLockAutoLockLabel}
+                </label>
+                <select
+                  id="account-autolock"
+                  disabled={lockBusy}
+                  value={timeoutMins}
+                  onChange={(e) =>
+                    void handleTimeoutChange(Number(e.target.value) as AutoLockMinutes)
+                  }
+                  className="min-h-[40px] w-full rounded-lg border border-[#CDD7E5] bg-white px-3 text-[13px] font-medium text-[#132033] transition-colors focus:border-[#4F46E5] focus:outline-none dark:border-[#3A4B69] dark:bg-[#222E44] dark:text-[#EDF2FA] dark:focus:border-[#818CF8]"
+                >
+                  {AUTO_LOCK_OPTIONS.map((mins) => (
+                    <option key={mins} value={mins}>
+                      {t.appLockAutoLockOption(mins)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLockError(null);
+                    setLockMode('change');
+                  }}
+                  className="min-h-[38px] cursor-pointer rounded-lg border border-[#C7D2FE] bg-white px-3 text-[12.5px] font-semibold text-[#4338CA] hover:bg-[#EEF2FF] dark:border-[#4B5694] dark:bg-[#2A3163] dark:text-[#C7D2FE]"
+                >
+                  {t.appLockChangeBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLockError(null);
+                    setLockMode('disable');
+                  }}
+                  className="min-h-[38px] cursor-pointer rounded-lg border border-[#FECDD3] bg-[#FFF1F2] px-3 text-[12.5px] font-semibold text-[#BE123C] hover:bg-[#FFE4E6] dark:border-[#9F1239] dark:bg-[#4A2034] dark:text-[#FECDD3]"
+                >
+                  {t.appLockDisableBtn}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!appLockConfig && lockMode === 'idle' && (
+            <button
+              type="button"
+              onClick={() => {
+                setLockError(null);
+                setLockMode('set');
+              }}
+              className="inline-flex min-h-[40px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#C7D2FE] bg-white px-3.5 text-[13px] font-semibold text-[#4338CA] hover:bg-[#EEF2FF] dark:border-[#4B5694] dark:bg-[#2A3163] dark:text-[#C7D2FE]"
+            >
+              <Lock className="h-4 w-4" aria-hidden="true" />
+              <span>{t.appLockEnableBtn}</span>
+            </button>
+          )}
+
+          {(lockMode === 'set' || lockMode === 'change') && (
+            <form onSubmit={handleSaveLock} className="space-y-2.5 pt-1">
+              {lockMode === 'change' && (
+                <div>
+                  <label
+                    htmlFor="lock-current-pwd"
+                    className="mb-1 block text-[12px] font-medium text-[#334155] dark:text-[#D1DCF0]"
+                  >
+                    {t.appLockCurrentLabel}
+                  </label>
+                  <input
+                    id="lock-current-pwd"
+                    type={showPwd ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    maxLength={64}
+                    value={currentPwd}
+                    onChange={(e) => setCurrentPwd(e.target.value)}
+                    className="min-h-[42px] w-full rounded-lg border border-[#CDD7E5] bg-white px-3 text-[13.5px] text-[#132033] transition-colors focus:border-[#4F46E5] focus:outline-none dark:border-[#3A4B69] dark:bg-[#222E44] dark:text-[#EDF2FA] dark:focus:border-[#818CF8]"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="lock-new-pwd"
+                  className="mb-1 block text-[12px] font-medium text-[#334155] dark:text-[#D1DCF0]"
+                >
+                  {t.appLockNewLabel}
+                </label>
+                <div className="relative">
+                  <input
+                    id="lock-new-pwd"
+                    type={showPwd ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    maxLength={64}
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                    className="min-h-[42px] w-full rounded-lg border border-[#CDD7E5] bg-white pr-10 pl-3 text-[13.5px] text-[#132033] transition-colors focus:border-[#4F46E5] focus:outline-none dark:border-[#3A4B69] dark:bg-[#222E44] dark:text-[#EDF2FA] dark:focus:border-[#818CF8]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPwd((v) => !v)}
+                    aria-label={showPwd ? t.appLockHidePassword : t.appLockShowPassword}
+                    className="absolute top-1/2 right-1.5 flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[#64748B] hover:text-[#132033] dark:text-[#9FB0CB] dark:hover:text-white"
+                  >
+                    {showPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="lock-confirm-pwd"
+                  className="mb-1 block text-[12px] font-medium text-[#334155] dark:text-[#D1DCF0]"
+                >
+                  {t.appLockConfirmLabel}
+                </label>
+                <input
+                  id="lock-confirm-pwd"
+                  type={showPwd ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  maxLength={64}
+                  value={confirmPwd}
+                  onChange={(e) => setConfirmPwd(e.target.value)}
+                  className="min-h-[42px] w-full rounded-lg border border-[#CDD7E5] bg-white px-3 text-[13.5px] text-[#132033] transition-colors focus:border-[#4F46E5] focus:outline-none dark:border-[#3A4B69] dark:bg-[#222E44] dark:text-[#EDF2FA] dark:focus:border-[#818CF8]"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="lock-timeout-select"
+                  className="mb-1 block text-[12px] font-medium text-[#334155] dark:text-[#D1DCF0]"
+                >
+                  {t.appLockAutoLockLabel}
+                </label>
+                <select
+                  id="lock-timeout-select"
+                  value={timeoutMins}
+                  onChange={(e) => setTimeoutMins(Number(e.target.value) as AutoLockMinutes)}
+                  className="min-h-[40px] w-full rounded-lg border border-[#CDD7E5] bg-white px-3 text-[13px] text-[#132033] focus:border-[#4F46E5] focus:outline-none dark:border-[#3A4B69] dark:bg-[#222E44] dark:text-[#EDF2FA] dark:focus:border-[#818CF8]"
+                >
+                  {AUTO_LOCK_OPTIONS.map((mins) => (
+                    <option key={mins} value={mins}>
+                      {t.appLockAutoLockOption(mins)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {lockError && (
+                <p className="flex items-start gap-1.5 text-[12px] text-[#BE123C] dark:text-[#FDA4AF]">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{lockError}</span>
+                </p>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 pt-0.5">
+                <button
+                  type="button"
+                  disabled={lockBusy}
+                  onClick={resetLockForm}
+                  className="min-h-[40px] cursor-pointer rounded-lg border border-[#CDD7E5] bg-white px-3 text-[13px] font-medium text-[#475569] hover:bg-[#F8FAFD] dark:border-[#3A4B69] dark:bg-[#222E44] dark:text-[#D1DCF0]"
+                >
+                  {t.cancelBtn}
+                </button>
+                <button
+                  type="submit"
+                  disabled={lockBusy}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#4338CA] px-3 text-[13px] font-semibold text-white hover:bg-[#3730A3] disabled:opacity-60 dark:bg-[#4F46E5]"
+                >
+                  {lockBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{lockBusy ? t.appLockSavingBtn : t.appLockSaveBtn}</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          {lockMode === 'disable' && (
+            <form onSubmit={handleDisableLock} className="space-y-2.5 pt-1">
+              <div>
+                <label
+                  htmlFor="lock-disable-pwd"
+                  className="mb-1 block text-[12px] font-medium text-[#334155] dark:text-[#D1DCF0]"
+                >
+                  {t.appLockCurrentLabel}
+                </label>
+                <input
+                  id="lock-disable-pwd"
+                  type="password"
+                  autoComplete="current-password"
+                  maxLength={64}
+                  value={currentPwd}
+                  onChange={(e) => setCurrentPwd(e.target.value)}
+                  className="min-h-[42px] w-full rounded-lg border border-[#CDD7E5] bg-white px-3 text-[13.5px] text-[#132033] transition-colors focus:border-[#E11D48] focus:outline-none dark:border-[#3A4B69] dark:bg-[#222E44] dark:text-[#EDF2FA] dark:focus:border-[#FB7185]"
+                />
+              </div>
+              {lockError && (
+                <p className="flex items-start gap-1.5 text-[12px] text-[#BE123C] dark:text-[#FDA4AF]">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{lockError}</span>
+                </p>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={lockBusy}
+                  onClick={resetLockForm}
+                  className="min-h-[40px] cursor-pointer rounded-lg border border-[#CDD7E5] bg-white px-3 text-[13px] font-medium text-[#475569] dark:border-[#3A4B69] dark:bg-[#222E44] dark:text-[#D1DCF0]"
+                >
+                  {t.cancelBtn}
+                </button>
+                <button
+                  type="submit"
+                  disabled={lockBusy}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#BE123C] px-3 text-[13px] font-semibold text-white hover:bg-[#9F1239] disabled:opacity-60"
+                >
+                  {lockBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{t.appLockDisableBtn}</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={lockBusy}
+                onClick={() => void handleGoogleReset()}
+                className="w-full cursor-pointer rounded-lg py-1.5 text-center text-[12px] font-medium text-[#4338CA] hover:underline disabled:opacity-50 dark:text-[#A5B4FC]"
+              >
+                {t.appLockForgotResetBtn}
+              </button>
+            </form>
+          )}
+        </div>
+
+        <div className="space-y-2.5 border-t border-[#E5EBF3] pt-4 dark:border-[#31405A]">
           <button
             type="button"
             onClick={() => {
@@ -966,7 +1670,19 @@ export function AccountModal({
             className="inline-flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#C4B5FD] bg-[#F5F3FF] px-4 text-[13.5px] font-semibold text-[#6D28D9] hover:bg-[#EDE9FE] dark:border-[#5A4796] dark:bg-[#2D2552] dark:text-[#C4B5FD]"
           >
             <KeyRound className="h-4 w-4" aria-hidden="true" />
-            <span>Taklif kodi bilan qo'shilish</span>
+            <span>{t.joinWithCodeBtn}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onSignOut();
+            }}
+            className="inline-flex min-h-[42px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#FDA4AF] bg-[#FFF1F2] px-4 text-[13.5px] font-semibold text-[#BE123C] hover:bg-[#FFE4E6] dark:border-[#9F1239] dark:bg-[#4A2034] dark:text-[#FECDD3]"
+          >
+            <LogOut className="h-4 w-4" aria-hidden="true" />
+            <span>{t.signOutBtn}</span>
           </button>
         </div>
       </div>

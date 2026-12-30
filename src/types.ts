@@ -25,18 +25,26 @@ export interface DocumentItem {
   ownerId: string; // Hujjat egasi (foydalanuvchi ID)
   categoryId: CategoryId;
   title: string;
-  date?: string; // Ixtiyoriy YYYY-MM-DD formatida
+  date?: string; // Ixtiyoriy YYYY-MM-DD formatida (orqaga moslik uchun)
+  issuedDate?: string; // Berilgan sana YYYY-MM-DD
+  expiryDate?: string; // Amal qilish muddati YYYY-MM-DD
+  docNumber?: string; // Seriya / raqam (masalan: AA 1234567)
+  pinfl?: string; // JSHSHIR (14 raqam)
+  pageCount?: number; // Jami sahifalar soni (1..12, default 1)
   note?: string; // Ixtiyoriy qisqa izoh
-  imageDataUrl: string; // Kichraytirilgan JPEG Data URL
+  imageDataUrl: string; // 1-sahifa kichraytirilgan JPEG Data URL
   imageWidth: number;
   imageHeight: number;
   sizeBytes: number; // JPEG ma'lumotining taxminiy hajmi (baytlarda)
   originalSizeBytes?: number; // Asl rasm hajmi
+  extraPages?: string[]; // Yuklash vaqtida qo'shimcha sahifalar (2..12)
   createdAt: string; // ISO vaqt tamg'asi
   // Kelajakda shifrlash qo'shilganda ishlatiladigan maydonlar:
   encrypted?: boolean;
   iv?: string;
 }
+
+export const MAX_DOCUMENT_PAGES = 12;
 
 /* ---------- Oila guruhi, a'zolar, ruxsatlar va kirish tarixi ---------- */
 
@@ -54,6 +62,7 @@ export interface FamilyMember {
   name: string;
   contact?: string;
   role: MemberRole;
+  shareAllDocs?: boolean; // Standart true: guruhdagi barcha a'zolarga hamma hujjatlarni ko'rsatish
   joinedAt: string;
 }
 

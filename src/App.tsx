@@ -1,10 +1,17 @@
 /*
- * Hujjatlarim — yorqin gradient dizaynli shaxsiy va oilaviy hujjatlar ilovasi.
- * Desktop ko'rinishi: chap yon panel, papka kartalari, fayllar to'ri va o'ng ma'lumot paneli.
- * Telefon ko'rinishi: indigo-binafsha bosh karta, barcha bo'limlar ikonka to'ri va pastki menyu.
+ * Hujjatlarim — yorqin gradient dizaynli shaxsiy va oilaviy bulutli hujjatlar ilovasi.
+ * Google orqali kirish, real vaqtda oila guruhlari, muddatli ruxsatlar va kirish tarixi.
+ * Rasmlar alohida Firestore documentImages hujjatida saqlanadi va qurilmada keshlanadi.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  onAuthStateChanged,
+  reauthenticateWithPopup,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   Plus,
   Search,
@@ -30,40 +37,94 @@ import {
   Folder,
   Maximize2,
   Sparkles,
+  Loader2,
+  Camera,
+  BarChart3,
+  ScanLine,
+  Pencil,
 } from 'lucide-react';
 import {
   CATEGORIES,
   CATEGORY_THEMES,
+  type AccessLogEntry,
   type CategoryId,
   type DocumentItem,
   type FamilyGroup,
-  type FamilyVaultSchema,
   type InviteRecord,
   type MemberRole,
+  type PermissionGrant,
   type PermissionScope,
   type StorageError,
 } from './types';
+import { auth, googleProvider, isQuotaExceededError } from './firebase';
 import {
-  ESTIMATED_QUOTA_BYTES,
-  createDefaultState,
-  createId,
-  createInviteCode,
-  estimateStateBytes,
-  loadVaultStateAsync,
-  saveVaultStateAsync,
-  type SaveDelta,
-} from './storage';
+  acceptInviteCloud,
+  buildPermissionDocId,
+  changeMemberRoleCloud,
+  clearImageCache,
+  createGroupCloud,
+  createInviteCloud,
+  deleteDocumentCloud,
+  deleteGroupCloud,
+  ensureUserProfile,
+  fetchDocumentImageCloud,
+  grantAllCategoriesPermissionCloud,
+  grantPermissionCloud,
+  leaveGroupCloud,
+  logDocumentViewCloud,
+  lookupInviteCloud,
+  removeMemberCloud,
+  revokeInviteCloud,
+  revokePermissionCloud,
+  setGroupShareAllDocsCloud,
+  subscribeToGroupMembersDocuments,
+  subscribeToMyAccessLogs,
+  subscribeToMyDocuments,
+  subscribeToMyGrantedPermissions,
+  subscribeToMyGroups,
+  subscribeToMyInvites,
+  subscribeToPermissionsGrantedToMe,
+  subscribeToSharedDocumentsForGrants,
+  syncMySharedGroupIdsCloud,
+  updateDocumentMetadataCloud,
+  updateUserProfileCloud,
+  uploadDocumentCloud,
+} from './cloudService';
 import {
   canViewerAccessDocument,
   findActiveCategoryGrant,
   findActiveDocumentGrant,
-  formatExpiryLabel,
   isPermissionExpired,
 } from './permissions';
-import { formatBytes, formatUzbekDate } from './imageUtils';
+import { formatBytes, type CompressedImageResult } from './imageUtils';
+import {
+  clearUnlockFailures,
+  fetchAppLockConfig,
+  removeAppLockPassword,
+  saveAppLockPassword,
+  updateAppLockAutoLock,
+  type AppLockConfig,
+  type AutoLockMinutes,
+} from './appLock';
+import { AppLockGate } from './components/AppLockGate';
+import { initAnalytics, trackEvent } from './analytics';
+import {
+  isOwnerAdmin,
+  recordAppInstalled,
+  recordDailyCounter,
+  recordUserHeartbeat,
+} from './adminStatsService';
+import { useLanguage } from './i18n';
 import { DocumentCard } from './components/DocumentCard';
 import { AddDocumentModal } from './components/AddDocumentModal';
+import { PhotoStudioModal } from './components/PhotoStudioModal';
+import { AdminStatsModal } from './components/AdminStatsModal';
 import { DocumentLightbox } from './components/DocumentLightbox';
+import { EditDocumentModal } from './components/EditDocumentModal';
+import { ExpiryAlertsBanner } from './components/ExpiryAlertsBanner';
+import { QuickCopyFields } from './components/QuickCopyFields';
+import { getExpiryInfo } from './expiryUtils';
+import { DocumentScannerModal } from './components/DocumentScannerModal';
 import { StorageDonut } from './components/StorageDonut';
 import {
   AccountModal,
@@ -74,7 +135,12 @@ import {
 } from './components/GroupModals';
 import { AccessHistoryModal, ShareModal } from './components/ShareModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { PWAInstallPrompt } from './components/PWAInstallPrompt';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { AuthGate } from './components/AuthGate';
+import { LanguagePicker } from './components/LanguagePicker';
+
+const CLOUD_DISPLAY_QUOTA_BYTES = 500 * 1024 * 1024;
 
 const CATEGORY_ICONS: Record<CategoryId, typeof IdCard> = {
   passports: IdCard,
@@ -94,8 +160,6 @@ const AVATAR_COLORS = [
   'bg-gradient-to-br from-[#8B5CF6] to-[#C026D3]',
 ];
 
-const INVITE_VALID_DAYS = 7;
-
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'S';
@@ -104,27 +168,69 @@ function getInitials(name: string): string {
 }
 
 export default function App() {
-  const [vault, setVault] = useState<FamilyVaultSchema>(() => createDefaultState());
+  const {
+    lang,
+    hasChosenLang,
+    setLang,
+    t,
+    formatDateLocalized,
+    formatExpiryLocalized,
+  } = useLanguage();
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // Profil ma'lumotlari
+  const [displayName, setDisplayName] = useState('');
+  const [userContact, setUserContact] = useState('');
+  const [appLockConfig, setAppLockConfig] = useState<AppLockConfig | null>(null);
+  const [isAppUnlocked, setIsAppUnlocked] = useState(true);
+  const lastActivityRef = useRef<number>(Date.now());
+
+  // Bulutli ma'lumotlar
+  const [groups, setGroups] = useState<FamilyGroup[]>([]);
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const [myDocuments, setMyDocuments] = useState<DocumentItem[]>([]);
+  const [groupSharedDocuments, setGroupSharedDocuments] = useState<DocumentItem[]>([]);
+  const [sharedDocuments, setSharedDocuments] = useState<DocumentItem[]>([]);
+  const [invites, setInvites] = useState<InviteRecord[]>([]);
+  const [myGrantedPermissions, setMyGrantedPermissions] = useState<PermissionGrant[]>([]);
+  const [grantedToMePermissions, setGrantedToMePermissions] = useState<PermissionGrant[]>([]);
+  const [myAccessLogs, setMyAccessLogs] = useState<AccessLogEntry[]>([]);
+
+  // Hujjat rasmlari kesh xaritasi (docId -> dataUrl)
+  const [imageMap, setImageMap] = useState<Record<string, string>>({});
+  const requestedImagesRef = useRef<Set<string>>(new Set());
+  const imageRetryCountRef = useRef<Map<string, number>>(new Map());
+  const lastSyncedSharedGroupsKeyRef = useRef<string>('');
+
+  // Interfeys holatlari
+  const [workspaceMode, setWorkspaceMode] = useState<'personal' | 'family'>('personal');
   const [activeCategoryId, setActiveCategoryId] = useState<CategoryId>('passports');
-  const [viewingOwnerId, setViewingOwnerId] = useState<string>('user_owner');
+  const [viewingOwnerId, setViewingOwnerId] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [expiryOnlyFilter, setExpiryOnlyFilter] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [inspectedDocId, setInspectedDocId] = useState<string | null>(null);
   const [storageError, setStorageError] = useState<StorageError | null>(null);
-  const [storedBytes, setStoredBytes] = useState<number>(0);
-  const [quotaBytes, setQuotaBytes] = useState<number>(ESTIMATED_QUOTA_BYTES);
-  const [storageBackend, setStorageBackend] = useState<'indexeddb' | 'localstorage'>('indexeddb');
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Oynalar holati
   const [isAddOpen, setIsAddOpen] = useState(false);
-  const [selectedDoc, setSelectedDoc] = useState<DocumentItem | null>(null);
+  const [isQuickScannerOpen, setIsQuickScannerOpen] = useState(false);
+  const [pendingScannedPage, setPendingScannedPage] = useState<CompressedImageResult | null>(null);
+  const [isPhotoStudioOpen, setIsPhotoStudioOpen] = useState(false);
+  const [isAdminStatsOpen, setIsAdminStatsOpen] = useState(false);
+  const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
+  const [editingDoc, setEditingDoc] = useState<DocumentItem | null>(null);
   const [isCreateGroupOpen, setIsCreateGroupOpen] = useState(false);
   const [isInviteOpen, setIsInviteOpen] = useState(false);
   const [isManageGroupOpen, setIsManageGroupOpen] = useState(false);
   const [isAccountOpen, setIsAccountOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [joinInviteCode, setJoinInviteCode] = useState<string | null>(null);
+  const pendingUrlInviteRef = useRef<string | null>(null);
   const [shareTarget, setShareTarget] = useState<{
     scope: PermissionScope;
     title: string;
@@ -132,35 +238,196 @@ export default function App() {
     documentId?: string;
   } | null>(null);
 
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-
-  // Dastlabki yuklash (IndexedDB — 500 MB gacha alohida Blob ombori) va URL dagi ?invite= kodini tekshirish
+  // URL dagi ?invite= kodini xavfsiz o'qib, manzil satridan darhol tozalash
   useEffect(() => {
-    let active = true;
-    void loadVaultStateAsync().then((loaded) => {
-      if (!active) return;
-      setVault(loaded.state);
-      setViewingOwnerId(loaded.state.currentUserId);
-      setStorageError(loaded.error);
-      setStoredBytes(loaded.bytesUsed);
-      setQuotaBytes(loaded.quotaBytes);
-      setStorageBackend(loaded.backend);
-    });
-
+    initAnalytics();
     try {
       const params = new URLSearchParams(window.location.search);
       const urlInvite = params.get('invite');
       if (urlInvite) {
-        setJoinInviteCode(urlInvite.trim().toUpperCase());
+        const cleaned = urlInvite.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (/^[A-Z0-9]{6,16}$/.test(cleaned)) {
+          pendingUrlInviteRef.current = cleaned;
+        }
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('invite');
+        window.history.replaceState({}, '', cleanUrl.toString());
       }
     } catch {
       // ignore
     }
+  }, []);
+
+  // Auth holatini kuzatish
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      setAuthError(null);
+      if (user) {
+        setViewingOwnerId(user.uid);
+        const fallback =
+          user.displayName || user.email?.split('@')[0] || 'Foydalanuvchi';
+        setDisplayName(fallback);
+        try {
+          const [prof, lockCfg] = await Promise.all([
+            ensureUserProfile(user),
+            fetchAppLockConfig(user.uid),
+          ]);
+          setDisplayName(prof.displayName);
+          setUserContact(prof.contact);
+          setAppLockConfig(lockCfg);
+          setIsAppUnlocked(!lockCfg);
+          lastActivityRef.current = Date.now();
+        } catch (err) {
+          console.error('Profilni yuklashda xatolik:', err);
+          if (isQuotaExceededError(err)) {
+            setStorageError({
+              code: 'quota_exceeded',
+              message: t.quotaDailyError,
+            });
+          }
+        }
+        if (pendingUrlInviteRef.current) {
+          setJoinInviteCode(pendingUrlInviteRef.current);
+          pendingUrlInviteRef.current = null;
+        }
+      } else {
+        setGroups([]);
+        setActiveGroupId(null);
+        setWorkspaceMode('personal');
+        setMyDocuments([]);
+        setGroupSharedDocuments([]);
+        setSharedDocuments([]);
+        setInvites([]);
+        setMyGrantedPermissions([]);
+        setGrantedToMePermissions([]);
+        setMyAccessLogs([]);
+        setImageMap({});
+        requestedImagesRef.current.clear();
+        imageRetryCountRef.current.clear();
+        lastSyncedSharedGroupsKeyRef.current = '';
+        setSelectedDocId(null);
+        setInspectedDocId(null);
+        setSearchQuery('');
+        setDisplayName('');
+        setUserContact('');
+        setAppLockConfig(null);
+        setIsAppUnlocked(true);
+        setIsAddOpen(false);
+        setIsPhotoStudioOpen(false);
+        setIsAdminStatsOpen(false);
+        setIsCreateGroupOpen(false);
+        setIsInviteOpen(false);
+        setIsManageGroupOpen(false);
+        setIsAccountOpen(false);
+        setIsHistoryOpen(false);
+        setShareTarget(null);
+        void clearImageCache();
+      }
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // Anonim statistika: kunlik faol foydalanuvchi va PWA o'rnatish hisoblagichi (shaxsiy ma'lumotsiz)
+  useEffect(() => {
+    if (!authReady || !firebaseUser) return;
+    void recordUserHeartbeat(firebaseUser, lang);
+  }, [authReady, firebaseUser, lang]);
+
+  useEffect(() => {
+    if (!firebaseUser) return;
+    const onInstalled = () => {
+      void recordAppInstalled(firebaseUser);
+    };
+    window.addEventListener('appinstalled', onInstalled);
+    return () => window.removeEventListener('appinstalled', onInstalled);
+  }, [firebaseUser]);
+
+  const isAdmin = isOwnerAdmin(firebaseUser);
+
+  const isVaultLocked = Boolean(appLockConfig && !isAppUnlocked);
+
+  // Avtomatik qulflash: harakatsizlik yoki boshqa ilovaga o'tib qaytganda
+  useEffect(() => {
+    if (!firebaseUser || !appLockConfig || !isAppUnlocked) return;
+    const mins = appLockConfig.autoLockMinutes;
+    if (mins <= 0) return;
+    const timeoutMs = mins * 60 * 1000;
+
+    const markActive = () => {
+      lastActivityRef.current = Date.now();
+    };
+    const checkIdle = () => {
+      if (Date.now() - lastActivityRef.current >= timeoutMs) {
+        setSelectedDocId(null);
+        setInspectedDocId(null);
+        setIsAddOpen(false);
+        setIsPhotoStudioOpen(false);
+        setIsAccountOpen(false);
+        setIsAppUnlocked(false);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkIdle();
+      }
+    };
+
+    window.addEventListener('pointerdown', markActive, { passive: true });
+    window.addEventListener('keydown', markActive, { passive: true });
+    window.addEventListener('touchstart', markActive, { passive: true });
+    document.addEventListener('visibilitychange', onVisibility);
+    const interval = window.setInterval(checkIdle, 15_000);
 
     return () => {
-      active = false;
+      window.removeEventListener('pointerdown', markActive);
+      window.removeEventListener('keydown', markActive);
+      window.removeEventListener('touchstart', markActive);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(interval);
     };
-  }, []);
+  }, [firebaseUser, appLockConfig, isAppUnlocked]);
+
+  // Cloud Firestore real-time obunalari (faqat foydalanuvchi kirgan va qulf ochilgan bo'lsa)
+  useEffect(() => {
+    if (!authReady || !firebaseUser || isVaultLocked) return;
+    const uid = firebaseUser.uid;
+
+    const unsubGroups = subscribeToMyGroups(uid, (nextGroups) => {
+      setGroups(nextGroups);
+      setActiveGroupId((prev) =>
+        prev && nextGroups.some((g) => g.id === prev) ? prev : nextGroups[0]?.id ?? null
+      );
+    });
+    const unsubMyDocs = subscribeToMyDocuments(uid, setMyDocuments);
+    const unsubInvites = subscribeToMyInvites(uid, setInvites);
+    const unsubMyPerms = subscribeToMyGrantedPermissions(uid, setMyGrantedPermissions);
+    const unsubToMePerms = subscribeToPermissionsGrantedToMe(uid, setGrantedToMePermissions);
+    const unsubLogs = subscribeToMyAccessLogs(uid, setMyAccessLogs);
+
+    return () => {
+      unsubGroups();
+      unsubMyDocs();
+      unsubInvites();
+      unsubMyPerms();
+      unsubToMePerms();
+      unsubLogs();
+    };
+  }, [authReady, firebaseUser?.uid, isVaultLocked]);
+
+  // Menga berilgan ruxsatlar o'zgarganda ulashilgan hujjatlarni real vaqtda kuzatish
+  useEffect(() => {
+    if (!authReady || !firebaseUser || isVaultLocked) {
+      setSharedDocuments([]);
+      return;
+    }
+    const unsub = subscribeToSharedDocumentsForGrants(
+      grantedToMePermissions,
+      setSharedDocuments
+    );
+    return unsub;
+  }, [authReady, firebaseUser?.uid, grantedToMePermissions, isVaultLocked]);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -168,91 +435,227 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
 
-  const commitVault = (
-    nextState: FamilyVaultSchema,
-    successToast?: string,
-    delta?: SaveDelta
-  ): { ok: boolean; errorMessage?: string } => {
-    const nextBytes = estimateStateBytes(nextState);
-    if (nextBytes > quotaBytes) {
-      const limitLabel = `${Math.round(quotaBytes / (1024 * 1024))} MB`;
-      const error: StorageError = {
-        code: 'quota_exceeded',
-        message: `Xotira chegarasiga yetildi (${limitLabel}). Yangi hujjat saqlash uchun eski hujjatlardan birini o'chiring.`,
-      };
-      setStorageError(error);
-      return { ok: false, errorMessage: error.message };
-    }
+  const showToast = (msg: string) => setToastMessage(msg);
 
-    setVault(nextState);
-    setStoredBytes(nextBytes);
-    setStorageError(null);
-    if (successToast) {
-      setToastMessage(successToast);
-    }
-
-    void saveVaultStateAsync(nextState, storageBackend, delta).then((result) => {
-      if (!result.ok && result.error) {
-        setStorageError(result.error);
+  const safeErrorMessage = (err: unknown, fallbackMsg: string): string => {
+    if (err instanceof Error) {
+      const msg = err.message.trim();
+      // Firestore debug JSON (UID, email, path) hech qachon ekranga chiqmasin
+      if (msg && !msg.startsWith('{') && !msg.includes('"authInfo"')) {
+        return msg;
       }
-    });
-
-    return { ok: true };
+    }
+    return fallbackMsg;
   };
 
-  const currentUser = useMemo(
-    () => vault.users.find((u) => u.id === vault.currentUserId) ?? vault.users[0],
-    [vault.users, vault.currentUserId]
-  );
+  const handleCloudError = (err: unknown, fallbackMsg: string) => {
+    if (isQuotaExceededError(err)) {
+      setStorageError({
+        code: 'quota_exceeded',
+        message: t.quotaTomorrowError,
+      });
+      return;
+    }
+    setStorageError({
+      code: 'unknown',
+      message: safeErrorMessage(err, fallbackMsg),
+    });
+  };
 
-  const myGroups = useMemo(
-    () =>
-      vault.groups.filter((g) => g.members.some((m) => m.userId === currentUser.id)),
-    [vault.groups, currentUser.id]
-  );
+  const handleGoogleSignIn = async () => {
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      trackEvent('login', { method: 'google' });
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      if (code === 'auth/popup-blocked') {
+        setAuthError(t.signInPopupBlocked);
+        return;
+      }
+      if (code === 'auth/network-request-failed') {
+        setAuthError(t.signInNetworkError);
+        return;
+      }
+      console.error('Google Sign-In error:', err);
+      setAuthError(t.signInError);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await clearImageCache();
+      await signOut(auth);
+      showToast(t.toastSignedOut);
+    } catch (err) {
+      handleCloudError(err, t.unexpectedErrorTitle);
+    }
+  };
 
   const activeGroup: FamilyGroup | null = useMemo(() => {
-    if (!myGroups.length) return null;
-    return myGroups.find((g) => g.id === vault.activeGroupId) ?? myGroups[0];
-  }, [myGroups, vault.activeGroupId]);
+    if (!groups.length) return null;
+    return groups.find((g) => g.id === activeGroupId) ?? groups[0];
+  }, [groups, activeGroupId]);
+
+  const currentUserId = firebaseUser?.uid ?? '';
+
+  // Eski guruh a'zolari uchun ham sharedGroupIds ni bir marta xavfsiz sinxronlash
+  const desiredSharedGroupIds = useMemo(() => {
+    if (!currentUserId) return [];
+    return groups
+      .filter((g) => {
+        const me = g.members.find((m) => m.userId === currentUserId);
+        return me ? me.shareAllDocs !== false : false;
+      })
+      .map((g) => g.id)
+      .slice(0, 3)
+      .sort();
+  }, [groups, currentUserId]);
+  const desiredSharedGroupIdsKey = desiredSharedGroupIds.join(',');
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser || isVaultLocked) return;
+    if (lastSyncedSharedGroupsKeyRef.current === desiredSharedGroupIdsKey) return;
+    lastSyncedSharedGroupsKeyRef.current = desiredSharedGroupIdsKey;
+    void syncMySharedGroupIdsCloud(firebaseUser.uid, desiredSharedGroupIds);
+  }, [authReady, firebaseUser?.uid, isVaultLocked, desiredSharedGroupIdsKey]);
+
+  // Guruhdagi barcha ochiq a'zolarning hujjatlarini real vaqtda kuzatish
+  const activeGroupMembersKey = useMemo(() => {
+    if (!activeGroup) return '';
+    const membersPart = activeGroup.members
+      .filter((m) => m.userId !== currentUserId && m.shareAllDocs !== false)
+      .map((m) => m.userId)
+      .sort()
+      .join(',');
+    return `${activeGroup.id}|${membersPart}`;
+  }, [activeGroup, currentUserId]);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser || isVaultLocked || !activeGroup) {
+      setGroupSharedDocuments([]);
+      return;
+    }
+    const unsub = subscribeToGroupMembersDocuments(
+      activeGroup,
+      firebaseUser.uid,
+      setGroupSharedDocuments
+    );
+    return unsub;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, firebaseUser?.uid, isVaultLocked, activeGroupMembersKey]);
+
+  const allPermissions = useMemo(
+    () => [...myGrantedPermissions, ...grantedToMePermissions],
+    [myGrantedPermissions, grantedToMePermissions]
+  );
+
+  const allDocuments = useMemo(() => {
+    const byId = new Map<string, DocumentItem>();
+    for (const d of [...myDocuments, ...groupSharedDocuments, ...sharedDocuments]) {
+      byId.set(d.id, d);
+    }
+    return Array.from(byId.values()).map((d) => ({
+      ...d,
+      imageDataUrl: imageMap[d.id] ?? d.imageDataUrl ?? '',
+    }));
+  }, [myDocuments, groupSharedDocuments, sharedDocuments, imageMap]);
+
+  const isFamilyMode = Boolean(workspaceMode === 'family' && activeGroup);
 
   const myMemberRole: MemberRole | null = useMemo(() => {
-    if (!activeGroup) return null;
-    return activeGroup.members.find((m) => m.userId === currentUser.id)?.role ?? null;
-  }, [activeGroup, currentUser.id]);
+    if (!activeGroup || !currentUserId) return null;
+    return activeGroup.members.find((m) => m.userId === currentUserId)?.role ?? null;
+  }, [activeGroup, currentUserId]);
+
+  const myShareEnabledInActiveGroup = useMemo(() => {
+    if (!activeGroup || !currentUserId) return true;
+    const me = activeGroup.members.find((m) => m.userId === currentUserId);
+    return me ? me.shareAllDocs !== false : true;
+  }, [activeGroup, currentUserId]);
+
+  const memberNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    if (activeGroup) {
+      for (const m of activeGroup.members) {
+        map.set(m.userId, m.name);
+      }
+    }
+    return map;
+  }, [activeGroup]);
+
+  const sharingMemberIds = useMemo(() => {
+    const set = new Set<string>();
+    if (activeGroup) {
+      for (const m of activeGroup.members) {
+        if (m.shareAllDocs !== false) {
+          set.add(m.userId);
+        }
+      }
+    }
+    return set;
+  }, [activeGroup]);
 
   const effectiveOwnerId = useMemo(() => {
-    if (viewingOwnerId === currentUser.id) return currentUser.id;
+    if (!currentUserId) return '';
+    if (!isFamilyMode) return currentUserId;
+    if (!viewingOwnerId || viewingOwnerId === 'all') return 'all';
+    if (viewingOwnerId === currentUserId) return currentUserId;
     if (activeGroup && activeGroup.members.some((m) => m.userId === viewingOwnerId)) {
       return viewingOwnerId;
     }
-    return currentUser.id;
-  }, [viewingOwnerId, currentUser.id, activeGroup]);
+    return 'all';
+  }, [isFamilyMode, viewingOwnerId, currentUserId, activeGroup]);
 
-  const isViewingOwnVault = effectiveOwnerId === currentUser.id;
+  const isViewingAllMembers = isFamilyMode && effectiveOwnerId === 'all';
+  const isViewingOwnVault = effectiveOwnerId === currentUserId;
+  const canAddToOwnVault = isViewingOwnVault || isViewingAllMembers;
   const viewingOwnerMember = activeGroup?.members.find((m) => m.userId === effectiveOwnerId);
-  const viewingOwnerName = isViewingOwnVault
-    ? currentUser.name
-    : viewingOwnerMember?.name ?? "Oila a'zosi";
+  const viewingOwnerName = isViewingAllMembers
+    ? activeGroup?.name ?? t.familyShort
+    : isViewingOwnVault
+      ? displayName
+      : viewingOwnerMember?.name ?? t.defaultMemberLabel;
 
   const accessibleOwnerDocuments = useMemo(() => {
-    const ownerDocs = vault.documents.filter((d) => d.ownerId === effectiveOwnerId);
+    if (isViewingAllMembers) {
+      return allDocuments.filter((doc) => {
+        if (doc.ownerId === currentUserId) return true;
+        if (sharingMemberIds.has(doc.ownerId)) return true;
+        return canViewerAccessDocument(
+          allPermissions,
+          activeGroup?.id ?? null,
+          doc,
+          currentUserId
+        );
+      });
+    }
+    const ownerDocs = allDocuments.filter((d) => d.ownerId === effectiveOwnerId);
     if (isViewingOwnVault) return ownerDocs;
+    if (sharingMemberIds.has(effectiveOwnerId)) return ownerDocs;
     return ownerDocs.filter((doc) =>
       canViewerAccessDocument(
-        vault.permissions,
+        allPermissions,
         activeGroup?.id ?? null,
         doc,
-        currentUser.id
+        currentUserId
       )
     );
   }, [
-    vault.documents,
-    vault.permissions,
+    allDocuments,
+    allPermissions,
     effectiveOwnerId,
+    isViewingAllMembers,
     isViewingOwnVault,
     activeGroup?.id,
-    currentUser.id,
+    currentUserId,
+    sharingMemberIds,
   ]);
 
   const categoryCounts = useMemo(() => {
@@ -273,27 +676,78 @@ export default function App() {
     return counts;
   }, [accessibleOwnerDocuments]);
 
-  const activeCategory = useMemo(
-    () => CATEGORIES.find((c) => c.id === activeCategoryId) ?? CATEGORIES[0],
-    [activeCategoryId]
-  );
-
+  const activeCategoryCopy = t.categories[activeCategoryId];
   const activeTheme = CATEGORY_THEMES[activeCategoryId];
   const ActiveIcon = CATEGORY_ICONS[activeCategoryId];
 
+  const expiringDocCount = useMemo(() => {
+    return accessibleOwnerDocuments.filter((doc) => {
+      const { level } = getExpiryInfo(doc.expiryDate);
+      return level === 'expired' || level === 'critical' || level === 'warning';
+    }).length;
+  }, [accessibleOwnerDocuments]);
+
+  useEffect(() => {
+    if (expiringDocCount === 0 && expiryOnlyFilter) {
+      setExpiryOnlyFilter(false);
+    }
+  }, [expiringDocCount, expiryOnlyFilter]);
+
   const visibleDocuments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const qCompact = q.replace(/\s+/g, '');
     return accessibleOwnerDocuments
-      .filter((doc) => (q ? true : doc.categoryId === activeCategoryId))
+      .filter((doc) => {
+        if (expiryOnlyFilter) {
+          const { level } = getExpiryInfo(doc.expiryDate);
+          return level === 'expired' || level === 'critical' || level === 'warning';
+        }
+        return q ? true : doc.categoryId === activeCategoryId;
+      })
       .filter((doc) => {
         if (!q) return true;
+        const pinflCompact = (doc.pinfl ?? '').toLowerCase().replace(/\s+/g, '');
+        const docNumCompact = (doc.docNumber ?? '').toLowerCase().replace(/\s+/g, '');
         return (
           doc.title.toLowerCase().includes(q) ||
-          (doc.note ? doc.note.toLowerCase().includes(q) : false)
+          (doc.note ? doc.note.toLowerCase().includes(q) : false) ||
+          (doc.docNumber ? doc.docNumber.toLowerCase().includes(q) : false) ||
+          (docNumCompact && qCompact ? docNumCompact.includes(qCompact) : false) ||
+          (doc.pinfl ? doc.pinfl.toLowerCase().includes(q) : false) ||
+          (pinflCompact && qCompact ? pinflCompact.includes(qCompact) : false) ||
+          (doc.expiryDate ? doc.expiryDate.toLowerCase().includes(q) : false) ||
+          (doc.issuedDate ? doc.issuedDate.toLowerCase().includes(q) : false)
         );
       })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }, [accessibleOwnerDocuments, activeCategoryId, searchQuery]);
+  }, [accessibleOwnerDocuments, activeCategoryId, searchQuery, expiryOnlyFilter]);
+
+  // Ko'rinayotgan hujjatlar rasmlarini kesh/bulutdan yuklash (vaqtincha xato bo'lsa qayta urinish bilan)
+  useEffect(() => {
+    if (!firebaseUser) return;
+    for (const docItem of visibleDocuments) {
+      if (imageMap[docItem.id] || requestedImagesRef.current.has(docItem.id)) {
+        continue;
+      }
+      requestedImagesRef.current.add(docItem.id);
+      void fetchDocumentImageCloud(docItem.ownerId, docItem.categoryId, docItem.id).then(
+        (dataUrl) => {
+          if (dataUrl) {
+            imageRetryCountRef.current.delete(docItem.id);
+            setImageMap((prev) => ({ ...prev, [docItem.id]: dataUrl }));
+          } else {
+            const tries = (imageRetryCountRef.current.get(docItem.id) ?? 0) + 1;
+            imageRetryCountRef.current.set(docItem.id, tries);
+            if (tries < 2) {
+              window.setTimeout(() => {
+                requestedImagesRef.current.delete(docItem.id);
+              }, 1500);
+            }
+          }
+        }
+      );
+    }
+  }, [firebaseUser, visibleDocuments, imageMap]);
 
   const inspectedDoc = useMemo(() => {
     if (inspectedDocId) {
@@ -303,341 +757,290 @@ export default function App() {
     return visibleDocuments[0] ?? accessibleOwnerDocuments[0] ?? null;
   }, [inspectedDocId, visibleDocuments, accessibleOwnerDocuments]);
 
-  const activeCategoryTotal = categoryCounts[activeCategoryId];
+  const selectedDoc = useMemo(() => {
+    if (!selectedDocId) return null;
+    return allDocuments.find((d) => d.id === selectedDocId) ?? null;
+  }, [selectedDocId, allDocuments]);
+
   const totalAccessibleCount = accessibleOwnerDocuments.length;
+  const storedBytes = useMemo(
+    () => myDocuments.reduce((sum, d) => sum + (d.sizeBytes || 0), 0),
+    [myDocuments]
+  );
+  const quotaMb = Math.round(CLOUD_DISPLAY_QUOTA_BYTES / (1024 * 1024));
+  const usagePercent = Math.min(
+    100,
+    Math.round((storedBytes / CLOUD_DISPLAY_QUOTA_BYTES) * 100)
+  );
 
   const activeCategoryShareCount = useMemo(() => {
     if (!activeGroup || !isViewingOwnVault) return 0;
-    return vault.permissions.filter(
+    return myGrantedPermissions.filter(
       (p) =>
         p.groupId === activeGroup.id &&
-        p.ownerId === currentUser.id &&
+        p.ownerId === currentUserId &&
         p.scope === 'category' &&
         p.categoryId === activeCategoryId &&
         !isPermissionExpired(p)
     ).length;
-  }, [vault.permissions, activeGroup, isViewingOwnVault, currentUser.id, activeCategoryId]);
+  }, [myGrantedPermissions, activeGroup, isViewingOwnVault, currentUserId, activeCategoryId]);
 
   const viewingCategoryGrant = useMemo(
     () =>
       !isViewingOwnVault && activeGroup
         ? findActiveCategoryGrant(
-            vault.permissions,
+            allPermissions,
             activeGroup.id,
             effectiveOwnerId,
             activeCategoryId,
-            currentUser.id
+            currentUserId
           )
         : null,
-    [
-      isViewingOwnVault,
-      activeGroup,
-      vault.permissions,
-      effectiveOwnerId,
-      activeCategoryId,
-      currentUser.id,
-    ]
+    [isViewingOwnVault, activeGroup, allPermissions, effectiveOwnerId, activeCategoryId, currentUserId]
   );
 
-  const myAccessLogs = useMemo(
-    () => vault.accessLogs.filter((l) => l.ownerId === currentUser.id),
-    [vault.accessLogs, currentUser.id]
-  );
+  /* ---------- Cloud amallari ---------- */
 
-  const quotaMb = Math.round(quotaBytes / (1024 * 1024));
-  const usagePercent = Math.min(
-    100,
-    Math.round((storedBytes / quotaBytes) * 100)
-  );
-
-  // Hujjat qo'shish (rasm alohida Blob sifatida saqlanadi)
-  const handleSaveDocument = (
+  const handleSaveDocument = async (
     newDoc: DocumentItem
-  ): { ok: boolean; errorMessage?: string } => {
-    const res = commitVault(
-      { ...vault, documents: [newDoc, ...vault.documents] },
-      `«${newDoc.title}» saqlandi`,
-      { putImage: { id: newDoc.id, dataUrl: newDoc.imageDataUrl } }
-    );
-    if (res.ok) {
-      setViewingOwnerId(currentUser.id);
+  ): Promise<{ ok: boolean; errorMessage?: string }> => {
+    if (!firebaseUser) return { ok: false, errorMessage: t.signInGoogle };
+    try {
+      await uploadDocumentCloud(firebaseUser.uid, newDoc);
+      setImageMap((prev) => ({ ...prev, [newDoc.id]: newDoc.imageDataUrl }));
+      requestedImagesRef.current.add(newDoc.id);
+      setViewingOwnerId(firebaseUser.uid);
       setActiveCategoryId(newDoc.categoryId);
       setInspectedDocId(newDoc.id);
       setSearchQuery('');
-    }
-    return res;
-  };
-
-  // Hujjatni o'chirish (alohida rasm Blob ini ham tozalaymiz)
-  const handleDeleteDocument = (id: string) => {
-    const target = vault.documents.find((d) => d.id === id);
-    if (!target || target.ownerId !== currentUser.id) return;
-
-    const nextState: FamilyVaultSchema = {
-      ...vault,
-      documents: vault.documents.filter((d) => d.id !== id),
-      permissions: vault.permissions.filter((p) => p.documentId !== id),
-    };
-    const res = commitVault(
-      nextState,
-      `«${target.title}» o‘chirildi`,
-      { deleteImageId: id }
-    );
-    if (res.ok) {
-      if (target.imageDataUrl.startsWith('blob:')) {
-        URL.revokeObjectURL(target.imageDataUrl);
+      setExpiryOnlyFilter(false);
+      showToast(t.toastSavedCloud(newDoc.title));
+      trackEvent('document_saved', { category: newDoc.categoryId });
+      void recordDailyCounter(
+        firebaseUser,
+        newDoc.categoryId === 'photos' ? 'photosSaved' : 'docsSaved'
+      );
+      return { ok: true };
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        return {
+          ok: false,
+          errorMessage: t.quotaDailyError,
+        };
       }
-      if (selectedDoc?.id === id) setSelectedDoc(null);
-      if (inspectedDocId === id) setInspectedDocId(null);
-    }
-  };
-
-  // Hujjatni ochish + kirish tarixi yozish
-  const handleOpenDocument = (doc: DocumentItem) => {
-    setInspectedDocId(doc.id);
-    setSelectedDoc(doc);
-    if (doc.ownerId !== currentUser.id && activeGroup) {
-      const logEntry = {
-        id: createId('log'),
-        groupId: activeGroup.id,
-        ownerId: doc.ownerId,
-        documentId: doc.id,
-        documentTitle: doc.title,
-        categoryId: doc.categoryId,
-        viewerId: currentUser.id,
-        viewerName: currentUser.name,
-        viewedAt: new Date().toISOString(),
+      return {
+        ok: false,
+        errorMessage: safeErrorMessage(err, t.errSaveFailed),
       };
-      commitVault({
-        ...vault,
-        accessLogs: [logEntry, ...vault.accessLogs],
-      });
     }
   };
 
-  const handleCreateGroup = (groupName: string) => {
-    const newGroup: FamilyGroup = {
-      id: createId('grp'),
-      name: groupName,
-      ownerId: currentUser.id,
-      createdAt: new Date().toISOString(),
-      members: [
-        {
-          userId: currentUser.id,
-          name: currentUser.name,
-          contact: currentUser.contact,
-          role: 'admin',
-          joinedAt: new Date().toISOString(),
-        },
-      ],
-    };
-    commitVault(
-      {
-        ...vault,
-        groups: [newGroup, ...vault.groups],
-        activeGroupId: newGroup.id,
-      },
-      `«${groupName}» guruhi yaratildi`
-    );
+  const handleDeleteDocument = (id: string) => {
+    if (!firebaseUser) return;
+    const target = myDocuments.find((d) => d.id === id);
+    if (!target) return;
+
+    void deleteDocumentCloud(firebaseUser.uid, target.categoryId, id, target.pageCount ?? 1)
+      .then(() => {
+        setImageMap((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        requestedImagesRef.current.delete(id);
+        if (selectedDocId === id) setSelectedDocId(null);
+        if (inspectedDocId === id) setInspectedDocId(null);
+        showToast(t.toastDeleted(target.title));
+      })
+      .catch((err) => handleCloudError(err, t.unexpectedErrorTitle));
   };
 
-  const handleCreateInvite = (payload: {
-    contact: string;
+  const handleUpdateDocumentMetadata = async (
+    docItem: DocumentItem,
+    patch: {
+      title: string;
+      date?: string;
+      issuedDate?: string;
+      expiryDate?: string;
+      docNumber?: string;
+      pinfl?: string;
+      note?: string;
+    }
+  ): Promise<{ ok: boolean; errorMessage?: string }> => {
+    if (!firebaseUser || docItem.ownerId !== firebaseUser.uid) {
+      return { ok: false, errorMessage: t.unexpectedErrorTitle };
+    }
+    try {
+      await updateDocumentMetadataCloud(firebaseUser.uid, docItem, patch);
+      showToast(t.toastDocUpdated(patch.title));
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        errorMessage: safeErrorMessage(err, t.errSaveFailed),
+      };
+    }
+  };
+
+  const handleOpenDocument = (docItem: DocumentItem) => {
+    setInspectedDocId(docItem.id);
+    setSelectedDocId(docItem.id);
+    if (!imageMap[docItem.id]) {
+      void fetchDocumentImageCloud(docItem.ownerId, docItem.categoryId, docItem.id).then(
+        (dataUrl) => {
+          if (dataUrl) setImageMap((prev) => ({ ...prev, [docItem.id]: dataUrl }));
+        }
+      );
+    }
+    if (firebaseUser && docItem.ownerId !== firebaseUser.uid && activeGroup) {
+      void logDocumentViewCloud(firebaseUser.uid, displayName, activeGroup.id, docItem);
+    }
+  };
+
+  const handleSwitchToPersonal = () => {
+    setWorkspaceMode('personal');
+    if (firebaseUser) setViewingOwnerId(firebaseUser.uid);
+    setSearchQuery('');
+    setExpiryOnlyFilter(false);
+    setInspectedDocId(null);
+  };
+
+  const handleSwitchToFamily = (groupId?: string) => {
+    if (groupId) setActiveGroupId(groupId);
+    setWorkspaceMode('family');
+    setViewingOwnerId('all');
+    setSearchQuery('');
+    setExpiryOnlyFilter(false);
+    setInspectedDocId(null);
+  };
+
+  const handleCreateGroup = (groupName: string, shareAllDocs: boolean) => {
+    if (!firebaseUser) return;
+    void createGroupCloud(firebaseUser.uid, displayName, groupName, shareAllDocs)
+      .then((newGroupId) => {
+        setActiveGroupId(newGroupId);
+        setWorkspaceMode('family');
+        setViewingOwnerId('all');
+        showToast(t.toastGroupCreated(groupName));
+        trackEvent('group_created');
+        void recordDailyCounter(firebaseUser, 'groupsCreated');
+      })
+      .catch((err) => handleCloudError(err, t.unexpectedErrorTitle));
+  };
+
+  const handleCreateInvite = async (payload: {
     suggestedName?: string;
     role: MemberRole;
-  }): InviteRecord => {
-    const expires = new Date(
-      Date.now() + INVITE_VALID_DAYS * 24 * 60 * 60 * 1000
-    ).toISOString();
-    const record: InviteRecord = {
-      code: createInviteCode(),
-      groupId: activeGroup!.id,
-      groupName: activeGroup!.name,
-      contact: payload.contact,
-      suggestedName: payload.suggestedName,
-      role: payload.role,
-      invitedById: currentUser.id,
-      invitedByName: currentUser.name,
-      createdAt: new Date().toISOString(),
-      expiresAt: expires,
-    };
-    commitVault(
-      { ...vault, invites: [record, ...vault.invites] },
-      'Taklif havolasi yaratildi'
-    );
-    return record;
+  }): Promise<InviteRecord | null> => {
+    if (!firebaseUser || !activeGroup) return null;
+    try {
+      const record = await createInviteCloud(
+        firebaseUser.uid,
+        displayName,
+        activeGroup,
+        payload
+      );
+      showToast(t.toastInviteCreated);
+      return record;
+    } catch (err) {
+      handleCloudError(err, t.inviteCreateFailed);
+      return null;
+    }
   };
 
   const handleRevokeInvite = (code: string) => {
-    commitVault(
-      { ...vault, invites: vault.invites.filter((i) => i.code !== code) },
-      'Taklif bekor qilindi'
-    );
+    void revokeInviteCloud(code)
+      .then(() => showToast(t.toastInviteRevoked))
+      .catch((err) => handleCloudError(err, t.unexpectedErrorTitle));
   };
 
-  const handleAcceptInvite = (payload: {
+  const handleAcceptInvite = async (payload: {
     code: string;
     memberName: string;
-    contact?: string;
-  }): { ok: boolean; error?: string } => {
-    const invite = vault.invites.find((i) => i.code.toUpperCase() === payload.code);
-    if (!invite) return { ok: false, error: 'Bunday taklif kodi topilmadi.' };
-    if (invite.acceptedByUserId)
-      return { ok: false, error: 'Bu taklif kodi allaqachon ishlatilgan.' };
-    if (new Date(invite.expiresAt).getTime() <= Date.now())
-      return { ok: false, error: 'Bu taklif havolasining muddati tugagan.' };
-
-    const group = vault.groups.find((g) => g.id === invite.groupId);
-    if (!group) return { ok: false, error: "Oila guruhi o'chirilgan." };
-
-    const newUserId = createId('user');
-    const newUser = {
-      id: newUserId,
-      name: payload.memberName,
-      contact: payload.contact,
-      createdAt: new Date().toISOString(),
-    };
-
-    const nextGroups = vault.groups.map((g) =>
-      g.id === group.id
-        ? {
-            ...g,
-            members: [
-              ...g.members,
-              {
-                userId: newUserId,
-                name: payload.memberName,
-                contact: payload.contact,
-                role: invite.role,
-                joinedAt: new Date().toISOString(),
-              },
-            ],
-          }
-        : g
-    );
-
-    const nextInvites = vault.invites.map((i) =>
-      i.code === invite.code ? { ...i, acceptedByUserId: newUserId } : i
-    );
-
-    const res = commitVault(
-      {
-        ...vault,
-        currentUserId: newUserId,
-        activeGroupId: group.id,
-        users: [...vault.users, newUser],
-        groups: nextGroups,
-        invites: nextInvites,
-      },
-      `«${group.name}» guruhiga qo‘shildingiz`
-    );
-
-    if (res.ok) {
-      setViewingOwnerId(newUserId);
-      try {
-        const cleanUrl = new URL(window.location.href);
-        cleanUrl.searchParams.delete('invite');
-        window.history.replaceState({}, '', cleanUrl.toString());
-      } catch {
-        // ignore
+    shareAllDocs: boolean;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    if (!firebaseUser) return { ok: false, error: t.signInGoogle };
+    try {
+      const res = await acceptInviteCloud(
+        firebaseUser.uid,
+        payload.memberName,
+        payload.code,
+        payload.shareAllDocs
+      );
+      if (res.ok && res.groupId) {
+        setActiveGroupId(res.groupId);
+        setWorkspaceMode('family');
+        setViewingOwnerId('all');
+        showToast(t.toastJoinedGroup(res.groupName ?? t.familyShort));
+        try {
+          const cleanUrl = new URL(window.location.href);
+          cleanUrl.searchParams.delete('invite');
+          window.history.replaceState({}, '', cleanUrl.toString());
+        } catch {
+          // ignore
+        }
       }
+      return res;
+    } catch (err) {
+      return {
+        ok: false,
+        error: safeErrorMessage(err, t.joinErrFailed),
+      };
     }
-    return res.ok ? { ok: true } : { ok: false, error: res.errorMessage };
   };
 
   const handleChangeMemberRole = (memberUserId: string, role: MemberRole) => {
     if (!activeGroup) return;
-    const nextGroups = vault.groups.map((g) =>
-      g.id === activeGroup.id
-        ? {
-            ...g,
-            members: g.members.map((m) =>
-              m.userId === memberUserId ? { ...m, role } : m
-            ),
-          }
-        : g
-    );
-    commitVault({ ...vault, groups: nextGroups }, 'A’zo roli yangilandi');
+    void changeMemberRoleCloud(activeGroup.id, memberUserId, role)
+      .then(() => showToast(t.toastRoleUpdated))
+      .catch((err) => handleCloudError(err, t.unexpectedErrorTitle));
   };
 
   const handleRemoveMember = (memberUserId: string) => {
     if (!activeGroup) return;
     const removed = activeGroup.members.find((m) => m.userId === memberUserId);
-    const nextGroups = vault.groups.map((g) =>
-      g.id === activeGroup.id
-        ? { ...g, members: g.members.filter((m) => m.userId !== memberUserId) }
-        : g
-    );
-    const nextPermissions = vault.permissions.filter(
-      (p) =>
-        !(
-          p.groupId === activeGroup.id &&
-          (p.granteeId === memberUserId || p.ownerId === memberUserId)
-        )
-    );
-    if (viewingOwnerId === memberUserId) setViewingOwnerId(currentUser.id);
-    commitVault(
-      { ...vault, groups: nextGroups, permissions: nextPermissions },
-      removed ? `${removed.name} guruhdan chiqarildi` : "A'zo chiqarildi"
-    );
+    void removeMemberCloud(activeGroup.id, memberUserId)
+      .then(() => {
+        if (viewingOwnerId === memberUserId && firebaseUser) {
+          setViewingOwnerId(firebaseUser.uid);
+        }
+        showToast(t.toastMemberRemoved(removed?.name ?? t.defaultMemberLabel));
+      })
+      .catch((err) => handleCloudError(err, t.unexpectedErrorTitle));
   };
 
   const handleLeaveGroup = () => {
-    if (!activeGroup) return;
-    const remainingMembers = activeGroup.members.filter(
-      (m) => m.userId !== currentUser.id
-    );
-    const nextGroups =
-      remainingMembers.length === 0
-        ? vault.groups.filter((g) => g.id !== activeGroup.id)
-        : vault.groups.map((g) =>
-            g.id === activeGroup.id ? { ...g, members: remainingMembers } : g
-          );
-    const nextPermissions = vault.permissions.filter(
-      (p) =>
-        !(
-          p.groupId === activeGroup.id &&
-          (p.granteeId === currentUser.id || p.ownerId === currentUser.id)
-        )
-    );
-    const nextActiveId =
-      nextGroups.find((g) => g.members.some((m) => m.userId === currentUser.id))?.id ??
-      null;
-
-    setViewingOwnerId(currentUser.id);
-    commitVault(
-      {
-        ...vault,
-        groups: nextGroups,
-        permissions: nextPermissions,
-        activeGroupId: nextActiveId,
-      },
-      `«${activeGroup.name}» guruhidan chiqdingiz`
-    );
+    if (!firebaseUser || !activeGroup) return;
+    const grpName = activeGroup.name;
+    const hasOthers = groups.some((g) => g.id !== activeGroup.id);
+    void leaveGroupCloud(firebaseUser.uid, activeGroup.id)
+      .then(() => {
+        setViewingOwnerId(firebaseUser.uid);
+        if (!hasOthers) setWorkspaceMode('personal');
+        setImageMap({});
+        requestedImagesRef.current.clear();
+        imageRetryCountRef.current.clear();
+        void clearImageCache();
+        showToast(t.toastLeftGroup(grpName));
+      })
+      .catch((err) => handleCloudError(err, t.unexpectedErrorTitle));
   };
 
   const handleDeleteGroup = () => {
-    if (!activeGroup) return;
-    const nextGroups = vault.groups.filter((g) => g.id !== activeGroup.id);
-    const nextPermissions = vault.permissions.filter(
-      (p) => p.groupId !== activeGroup.id
-    );
-    const nextInvites = vault.invites.filter((i) => i.groupId !== activeGroup.id);
-    const nextActiveId =
-      nextGroups.find((g) => g.members.some((m) => m.userId === currentUser.id))?.id ??
-      null;
-
-    setViewingOwnerId(currentUser.id);
-    commitVault(
-      {
-        ...vault,
-        groups: nextGroups,
-        permissions: nextPermissions,
-        invites: nextInvites,
-        activeGroupId: nextActiveId,
-      },
-      `«${activeGroup.name}» o‘chirildi`
-    );
+    if (!activeGroup || !firebaseUser) return;
+    const grpName = activeGroup.name;
+    const hasOthers = groups.some((g) => g.id !== activeGroup.id);
+    void deleteGroupCloud(activeGroup)
+      .then(() => {
+        setViewingOwnerId(firebaseUser.uid);
+        if (!hasOthers) setWorkspaceMode('personal');
+        setImageMap({});
+        requestedImagesRef.current.clear();
+        imageRetryCountRef.current.clear();
+        void clearImageCache();
+        showToast(t.toastGroupDeleted(grpName));
+      })
+      .catch((err) => handleCloudError(err, t.unexpectedErrorTitle));
   };
 
   const handleGrantPermission = (payload: {
@@ -647,120 +1050,256 @@ export default function App() {
     documentId?: string;
     durationDays: number | null;
   }) => {
-    if (!activeGroup) return;
-    const expiresAt =
-      payload.durationDays === null
-        ? null
-        : new Date(
-            Date.now() + payload.durationDays * 24 * 60 * 60 * 1000
-          ).toISOString();
-
-    const filtered = vault.permissions.filter((p) => {
-      if (
-        p.groupId !== activeGroup.id ||
-        p.ownerId !== currentUser.id ||
-        p.granteeId !== payload.granteeId ||
-        p.scope !== payload.scope
-      ) {
-        return true;
-      }
-      if (payload.scope === 'document') return p.documentId !== payload.documentId;
-      return p.categoryId !== payload.categoryId;
-    });
-
-    const newGrant = {
-      id: createId('perm'),
+    if (!firebaseUser || !activeGroup || !payload.categoryId) return;
+    const targetDoc = payload.documentId
+      ? myDocuments.find((d) => d.id === payload.documentId)
+      : undefined;
+    const permId = buildPermissionDocId(
+      firebaseUser.uid,
+      payload.granteeId,
+      payload.scope,
+      payload.categoryId,
+      payload.documentId
+    );
+    const existsHint = myGrantedPermissions.some((p) => p.id === permId);
+    void grantPermissionCloud(firebaseUser.uid, {
       groupId: activeGroup.id,
-      ownerId: currentUser.id,
       granteeId: payload.granteeId,
       scope: payload.scope,
-      documentId: payload.documentId,
       categoryId: payload.categoryId,
-      createdAt: new Date().toISOString(),
-      expiresAt,
-    };
+      documentId: payload.documentId,
+      documentTitle: targetDoc?.title,
+      durationDays: payload.durationDays,
+      existsHint,
+    })
+      .then(() => {
+        const memberName =
+          activeGroup.members.find((m) => m.userId === payload.granteeId)?.name ??
+          t.defaultMemberLabel;
+        showToast(t.toastPermissionGranted(memberName));
+        trackEvent('share_granted', { scope: payload.scope });
+      })
+      .catch((err) => handleCloudError(err, t.unexpectedErrorTitle));
+  };
 
-    const memberName =
-      activeGroup.members.find((m) => m.userId === payload.granteeId)?.name ?? "A'zo";
-    commitVault(
-      { ...vault, permissions: [newGrant, ...filtered] },
-      `${memberName} uchun ruxsat berildi`
-    );
+  const handleGrantAllCategories = (granteeId: string, durationDays: number | null) => {
+    if (!firebaseUser || !activeGroup) return;
+    const existingPermIds = new Set(myGrantedPermissions.map((p) => p.id));
+    void grantAllCategoriesPermissionCloud(
+      firebaseUser.uid,
+      activeGroup.id,
+      granteeId,
+      durationDays,
+      existingPermIds
+    )
+      .then(() => {
+        const memberName =
+          activeGroup.members.find((m) => m.userId === granteeId)?.name ??
+          t.defaultMemberLabel;
+        showToast(t.toastAllCategoriesGranted(memberName));
+        trackEvent('share_granted', { scope: 'all_categories' });
+      })
+      .catch((err) => handleCloudError(err, t.unexpectedErrorTitle));
+  };
+
+  const handleToggleShareAllDocs = (enabled: boolean) => {
+    if (!firebaseUser || !activeGroup) return;
+    void setGroupShareAllDocsCloud(firebaseUser.uid, activeGroup.id, enabled, groups)
+      .then(() => {
+        showToast(enabled ? t.groupShareEnabledToast : t.groupShareDisabledToast);
+        trackEvent('share_granted', { scope: enabled ? 'group_all_on' : 'group_all_off' });
+      })
+      .catch((err) => handleCloudError(err, t.unexpectedErrorTitle));
   };
 
   const handleRevokePermission = (permissionId: string) => {
-    commitVault(
-      {
-        ...vault,
-        permissions: vault.permissions.filter((p) => p.id !== permissionId),
-      },
-      'Ruxsat bekor qilindi'
-    );
-  };
-
-  const handleSwitchUser = (userId: string) => {
-    const nextGroup = vault.groups.find((g) =>
-      g.members.some((m) => m.userId === userId)
-    );
-    setViewingOwnerId(userId);
-    setSearchQuery('');
-    setInspectedDocId(null);
-    commitVault({
-      ...vault,
-      currentUserId: userId,
-      activeGroupId: nextGroup?.id ?? null,
-    });
+    void revokePermissionCloud(permissionId)
+      .then(() => showToast(t.toastPermissionRevoked))
+      .catch((err) => handleCloudError(err, t.unexpectedErrorTitle));
   };
 
   const handleUpdateProfile = (name: string, contact?: string) => {
-    const nextUsers = vault.users.map((u) =>
-      u.id === currentUser.id ? { ...u, name, contact } : u
-    );
-    const nextGroups = vault.groups.map((g) => ({
-      ...g,
-      members: g.members.map((m) =>
-        m.userId === currentUser.id ? { ...m, name, contact } : m
-      ),
-    }));
-    commitVault(
-      { ...vault, users: nextUsers, groups: nextGroups },
-      'Profil yangilandi'
-    );
+    if (!firebaseUser) return;
+    void updateUserProfileCloud(firebaseUser.uid, name, contact ?? '', groups)
+      .then(() => {
+        setDisplayName(name);
+        setUserContact(contact ?? '');
+        showToast(t.toastProfileUpdated);
+      })
+      .catch((err) => handleCloudError(err, t.unexpectedErrorTitle));
+  };
+
+  const handleSaveAppLock = async (
+    password: string,
+    autoLockMinutes: AutoLockMinutes
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!firebaseUser) return { ok: false, error: t.unexpectedErrorTitle };
+    try {
+      const nextCfg = await saveAppLockPassword(firebaseUser.uid, password, autoLockMinutes);
+      setAppLockConfig(nextCfg);
+      setIsAppUnlocked(true);
+      lastActivityRef.current = Date.now();
+      clearUnlockFailures(firebaseUser.uid);
+      showToast(t.appLockSavedToast);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: safeErrorMessage(err, t.unexpectedErrorTitle) };
+    }
+  };
+
+  const handleUpdateAppLockTimeout = async (
+    autoLockMinutes: AutoLockMinutes
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!firebaseUser || !appLockConfig) return { ok: false, error: t.unexpectedErrorTitle };
+    try {
+      const savedMins = await updateAppLockAutoLock(firebaseUser.uid, autoLockMinutes);
+      setAppLockConfig({ ...appLockConfig, autoLockMinutes: savedMins });
+      lastActivityRef.current = Date.now();
+      showToast(t.appLockUpdatedToast);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: safeErrorMessage(err, t.unexpectedErrorTitle) };
+    }
+  };
+
+  const handleRemoveAppLock = async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!firebaseUser) return { ok: false, error: t.unexpectedErrorTitle };
+    try {
+      await removeAppLockPassword(firebaseUser.uid);
+      setAppLockConfig(null);
+      setIsAppUnlocked(true);
+      clearUnlockFailures(firebaseUser.uid);
+      showToast(t.appLockDisabledToast);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: safeErrorMessage(err, t.unexpectedErrorTitle) };
+    }
+  };
+
+  const handleResetAppLockViaGoogle = async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!firebaseUser) return { ok: false, error: t.unexpectedErrorTitle };
+    try {
+      await reauthenticateWithPopup(firebaseUser, googleProvider);
+      await removeAppLockPassword(firebaseUser.uid);
+      setAppLockConfig(null);
+      setIsAppUnlocked(true);
+      clearUnlockFailures(firebaseUser.uid);
+      showToast(t.appLockDisabledToast);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: t.appLockForgotFailed };
+    }
+  };
+
+  const handleLockNow = () => {
+    if (!appLockConfig) return;
+    setSelectedDocId(null);
+    setInspectedDocId(null);
+    setIsAddOpen(false);
+    setIsPhotoStudioOpen(false);
+    setIsAdminStatsOpen(false);
+    setIsAccountOpen(false);
+    setIsCreateGroupOpen(false);
+    setIsInviteOpen(false);
+    setIsManageGroupOpen(false);
+    setIsHistoryOpen(false);
+    setShareTarget(null);
+    setIsAppUnlocked(false);
+    showToast(t.appLockLockedToast);
   };
 
   const handleSelectCategory = (id: CategoryId) => {
     setActiveCategoryId(id);
     setSearchQuery('');
+    setExpiryOnlyFilter(false);
     setInspectedDocId(null);
+  };
+
+  /* ---------- Birinchi kirishda til tanlash (UZ / EN) ---------- */
+
+  if (!hasChosenLang) {
+    return (
+      <>
+        <LanguagePicker onSelect={setLang} />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  /* ---------- Kirish kutilmoqda / Google Sign-In ---------- */
+
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-[#D9EAFF] via-[#EDE6FF] to-[#FFE5DC] dark:from-[#1D2047] dark:via-[#262357] dark:to-[#2F254E]">
+        <div className="flex flex-col items-center gap-3 text-[#4F46E5] dark:text-[#C7D2FE]">
+          <Loader2 className="h-8 w-8 animate-spin" aria-hidden="true" />
+          <span className="text-[14px] font-medium">{t.loading}</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!firebaseUser) {
+    return (
+      <>
+        <AuthGate onGoogleSignIn={handleGoogleSignIn} error={authError} />
+        <PWAInstallPrompt />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  if (appLockConfig && !isAppUnlocked) {
+    return (
+      <>
+        <AppLockGate
+          uid={firebaseUser.uid}
+          displayName={displayName}
+          userEmail={firebaseUser.email}
+          lockConfig={appLockConfig}
+          onUnlock={() => {
+            lastActivityRef.current = Date.now();
+            setIsAppUnlocked(true);
+          }}
+          onResetViaGoogle={handleResetAppLockViaGoogle}
+          onSignOut={() => void handleSignOut()}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  const currentUserProfile = {
+    id: firebaseUser.uid,
+    name: displayName,
+    contact: userContact || undefined,
+    createdAt: '',
   };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-[#D9EAFF] via-[#EDE6FF] to-[#FFE5DC] px-0 py-0 text-[#1A1D38] lg:p-5 dark:from-[#1D2047] dark:via-[#262357] dark:to-[#2F254E] dark:text-[#F1F5FF]">
-      {/* Desktopda yumshoq oq konteyner; telefonda to'liq kenglikda qulay joylashadi */}
       <div className="mx-auto flex min-h-screen w-full max-w-[1440px] flex-col overflow-x-clip bg-white/90 shadow-none backdrop-blur-md lg:min-h-[calc(100vh-2.5rem)] lg:flex-row lg:rounded-[28px] lg:border lg:border-white/75 lg:bg-white/95 lg:shadow-[0_24px_65px_-20px_rgba(79,70,229,0.28)] dark:bg-[#232952]/95 dark:lg:border-[#424C84]/70">
         {/* ================= DESKTOP CHAP YON PANEL ================= */}
         <aside className="hidden w-[248px] shrink-0 flex-col border-r border-[#E8ECFA] bg-[#FBFCFF] lg:flex lg:rounded-l-[28px] dark:border-[#353E72] dark:bg-[#262C5A]">
-          {/* Brend logotipi */}
           <div className="flex h-[72px] items-center gap-3 px-5">
             <img
               src="/assets/hujjatlarim-logo.png"
-              alt="Hujjatlarim"
+              alt={t.appName}
               className="h-11 w-11 shrink-0 rounded-xl object-cover shadow-[0_8px_20px_-6px_rgba(79,70,229,0.55)]"
             />
             <div className="min-w-0">
               <span className="block truncate text-[17px] font-bold tracking-[-0.02em] text-[#1A1D38] dark:text-white">
-                Hujjatlarim
+                {t.appName}
               </span>
               <span className="block truncate text-[12px] text-[#646B8E] dark:text-[#B1BAE0]">
-                {currentUser.name}
+                {displayName}
               </span>
             </div>
           </div>
 
-          {/* Asosiy navigatsiya */}
-          <nav aria-label="Asosiy menyu" className="px-3 pt-2">
+          <nav aria-label={t.categoriesLabel} className="px-3 pt-2">
             <p className="px-3 pb-1.5 text-[11px] font-semibold tracking-wide text-[#7E86AA] uppercase dark:text-[#98A3CF]">
-              Bo'limlar
+              {t.categoriesLabel}
             </p>
             <ul className="space-y-0.5">
               {CATEGORIES.map((category) => {
@@ -789,7 +1328,9 @@ export default function App() {
                       >
                         <Icon className="h-4 w-4" />
                       </span>
-                      <span className="min-w-0 flex-1 truncate">{category.title}</span>
+                      <span className="min-w-0 flex-1 truncate">
+                        {t.categories[category.id].title}
+                      </span>
                       <span className="pr-1 font-mono text-[12px] tabular-nums opacity-75">
                         {count}
                       </span>
@@ -800,26 +1341,62 @@ export default function App() {
             </ul>
           </nav>
 
-          {/* Oila va Tarix tugmalari */}
           <div className="mt-5 px-3">
             <p className="px-3 pb-1.5 text-[11px] font-semibold tracking-wide text-[#7E86AA] uppercase dark:text-[#98A3CF]">
-              Boshqaruv
+              {t.managementLabel}
             </p>
             <div className="space-y-0.5">
               <button
                 type="button"
-                onClick={() =>
-                  activeGroup ? setIsManageGroupOpen(true) : setIsCreateGroupOpen(true)
-                }
-                className="flex min-h-[42px] w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 text-left text-[13.5px] font-medium text-[#474F73] hover:bg-[#F1F4FF] hover:text-[#1A1D38] dark:text-[#C5CEEE] dark:hover:bg-[#313870]"
+                onClick={handleSwitchToPersonal}
+                className={`flex min-h-[42px] w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 text-left text-[13.5px] transition-colors ${
+                  !isFamilyMode
+                    ? 'bg-[#EEF2FF] font-semibold text-[#3730A3] dark:bg-[#363E7C] dark:text-white'
+                    : 'font-medium text-[#474F73] hover:bg-[#F1F4FF] hover:text-[#1A1D38] dark:text-[#C5CEEE] dark:hover:bg-[#313870]'
+                }`}
               >
-                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#CCFBF1] text-[#0D9488] dark:bg-[#19504F] dark:text-[#5EEAD4]">
-                  <Users className="h-4 w-4" aria-hidden="true" />
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#DBEAFE] text-[#2563EB] dark:bg-[#273C75] dark:text-[#93C5FD]">
+                  <UserRound className="h-4 w-4" aria-hidden="true" />
                 </span>
-                <span className="truncate">
-                  {activeGroup ? activeGroup.name : 'Yangi oila yarating'}
-                </span>
+                <span className="truncate">{displayName || t.personalModeLabel}</span>
               </button>
+
+              {groups.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setIsCreateGroupOpen(true)}
+                  className="flex min-h-[42px] w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 text-left text-[13.5px] font-medium text-[#474F73] hover:bg-[#F1F4FF] hover:text-[#1A1D38] dark:text-[#C5CEEE] dark:hover:bg-[#313870]"
+                >
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#CCFBF1] text-[#0D9488] dark:bg-[#19504F] dark:text-[#5EEAD4]">
+                    <Users className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <span className="truncate">{t.createNewFamily}</span>
+                </button>
+              ) : (
+                groups.map((grp) => {
+                  const active = isFamilyMode && activeGroup?.id === grp.id;
+                  return (
+                    <button
+                      key={grp.id}
+                      type="button"
+                      onClick={() => handleSwitchToFamily(grp.id)}
+                      className={`flex min-h-[42px] w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 text-left text-[13.5px] transition-colors ${
+                        active
+                          ? 'bg-[#CCFBF1]/70 font-semibold text-[#0F766E] dark:bg-[#19504F] dark:text-[#99F6E4]'
+                          : 'font-medium text-[#474F73] hover:bg-[#F1F4FF] hover:text-[#1A1D38] dark:text-[#C5CEEE] dark:hover:bg-[#313870]'
+                      }`}
+                    >
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#CCFBF1] text-[#0D9488] dark:bg-[#19504F] dark:text-[#5EEAD4]">
+                        <Users className="h-4 w-4" aria-hidden="true" />
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">{grp.name}</span>
+                      <span className="pr-1 font-mono text-[11.5px] tabular-nums opacity-75">
+                        {grp.members.length}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
 
               <button
                 type="button"
@@ -830,7 +1407,7 @@ export default function App() {
                   <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EDE9FE] text-[#7C3AED] dark:bg-[#3C2E6E] dark:text-[#C4B5FD]">
                     <Eye className="h-4 w-4" aria-hidden="true" />
                   </span>
-                  <span>Kirish tarixi</span>
+                  <span>{t.accessHistory}</span>
                 </span>
                 {myAccessLogs.length > 0 && (
                   <span className="pr-1 font-mono text-[12px] font-semibold text-[#7C3AED] tabular-nums dark:text-[#C4B5FD]">
@@ -838,11 +1415,81 @@ export default function App() {
                   </span>
                 )}
               </button>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setIsAdminStatsOpen(true)}
+                  className="flex min-h-[42px] w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 text-left text-[13.5px] font-semibold text-[#4338CA] hover:bg-[#EEF2FF] dark:text-[#C7D2FE] dark:hover:bg-[#313870]"
+                >
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#DBEAFE] text-[#2563EB] dark:bg-[#273C75] dark:text-[#93C5FD]">
+                    <BarChart3 className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <span className="truncate">
+                    {lang === 'uz' ? 'Statistika' : lang === 'ru' ? 'Статистика' : 'Statistics'}
+                  </span>
+                </button>
+              )}
+
+              {appLockConfig && (
+                <button
+                  type="button"
+                  onClick={handleLockNow}
+                  className="flex min-h-[42px] w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 text-left text-[13.5px] font-medium text-[#059669] hover:bg-[#ECFDF5] dark:text-[#6EE7B7] dark:hover:bg-[#19443C]"
+                >
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#D1FAE5] text-[#059669] dark:bg-[#195046] dark:text-[#6EE7B7]">
+                    <Lock className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <span className="truncate">{t.appLockNowBtn}</span>
+                </button>
+              )}
             </div>
           </div>
 
-          {/* Pastki profil tugmasi va o'rnatish */}
           <div className="mt-auto space-y-2.5 border-t border-[#E8ECFA] p-3.5 dark:border-[#353E72]">
+            <div
+              role="group"
+              aria-label={t.languageLabel}
+              className="grid grid-cols-3 gap-1 rounded-xl border border-[#E4E8F8] bg-[#F3F5FF] p-1 dark:border-[#3B4478] dark:bg-[#2F366A]"
+            >
+              <button
+                type="button"
+                onClick={() => setLang('uz')}
+                aria-pressed={lang === 'uz'}
+                className={`min-h-[34px] cursor-pointer rounded-lg text-[11.5px] font-bold transition-all ${
+                  lang === 'uz'
+                    ? 'bg-white text-[#4F46E5] shadow-sm dark:bg-[#46529A] dark:text-white'
+                    : 'text-[#646B8E] hover:text-[#1A1D38] dark:text-[#B1BAE0]'
+                }`}
+              >
+                UZ
+              </button>
+              <button
+                type="button"
+                onClick={() => setLang('ru')}
+                aria-pressed={lang === 'ru'}
+                className={`min-h-[34px] cursor-pointer rounded-lg text-[11.5px] font-bold transition-all ${
+                  lang === 'ru'
+                    ? 'bg-white text-[#0D9488] shadow-sm dark:bg-[#1D6B67] dark:text-white'
+                    : 'text-[#646B8E] hover:text-[#1A1D38] dark:text-[#B1BAE0]'
+                }`}
+              >
+                RU
+              </button>
+              <button
+                type="button"
+                onClick={() => setLang('en')}
+                aria-pressed={lang === 'en'}
+                className={`min-h-[34px] cursor-pointer rounded-lg text-[11.5px] font-bold transition-all ${
+                  lang === 'en'
+                    ? 'bg-white text-[#7C3AED] shadow-sm dark:bg-[#46529A] dark:text-white'
+                    : 'text-[#646B8E] hover:text-[#1A1D38] dark:text-[#B1BAE0]'
+                }`}
+              >
+                EN
+              </button>
+            </div>
+
             <PWAInstallButton variant="sidebar" />
             <button
               type="button"
@@ -850,40 +1497,70 @@ export default function App() {
               className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl bg-[#F3F5FF] p-2.5 text-left transition-colors hover:bg-[#E7EBFF] dark:bg-[#30376B] dark:hover:bg-[#394280]"
             >
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#6366F1] to-[#EC4899] text-[13px] font-bold text-white">
-                {getInitials(currentUser.name)}
+                {getInitials(displayName)}
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[13.5px] font-semibold text-[#1A1D38] dark:text-white">
-                  {currentUser.name}
+                  {displayName}
                 </span>
                 <span className="block truncate text-[11.5px] text-[#646B8E] dark:text-[#B1BAE0]">
-                  Akkaunt va profillar
+                  {firebaseUser.email || t.googleAccount}
                 </span>
               </span>
             </button>
           </div>
         </aside>
 
-        {/* ================= MOBIL YUQORI PANEL (Screenshot 3 uslubida) ================= */}
+        {/* ================= MOBIL YUQORI PANEL ================= */}
         <header className="sticky top-0 z-30 border-b border-[#E5E8F8]/80 bg-white/90 px-4 py-2.5 backdrop-blur-md lg:hidden dark:border-[#394278] dark:bg-[#232952]/92">
           <div className="flex items-center justify-between gap-2.5">
             <div className="flex min-w-0 items-center gap-2.5">
               <img
                 src="/assets/hujjatlarim-logo.png"
-                alt="Hujjatlarim"
+                alt={t.appName}
                 className="h-9 w-9 shrink-0 rounded-xl object-cover shadow-[0_6px_16px_-6px_rgba(79,70,229,0.5)]"
               />
               <span className="truncate text-[17px] font-bold tracking-[-0.02em] text-[#1A1D38] dark:text-white">
-                Hujjatlarim
+                {t.appName}
               </span>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5">
+              {appLockConfig && (
+                <button
+                  type="button"
+                  onClick={handleLockNow}
+                  aria-label={t.appLockQuickAria}
+                  className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl bg-[#D1FAE5] text-[#059669] dark:bg-[#195046] dark:text-[#6EE7B7]"
+                >
+                  <Lock className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setIsAdminStatsOpen(true)}
+                  aria-label={lang === 'uz' ? 'Statistika' : lang === 'ru' ? 'Статистика' : 'Statistics'}
+                  className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl bg-[#DBEAFE] text-[#2563EB] dark:bg-[#273C75] dark:text-[#93C5FD]"
+                >
+                  <BarChart3 className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
               <PWAInstallButton variant="compact" />
               <button
                 type="button"
+                onClick={() =>
+                  setLang(lang === 'uz' ? 'ru' : lang === 'ru' ? 'en' : 'uz')
+                }
+                aria-label={t.languageLabel}
+                className="flex h-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[#E4E8F8] bg-[#F5F7FF] px-2.5 text-[12px] font-bold text-[#4F46E5] dark:border-[#414B82] dark:bg-[#313870] dark:text-[#C7D2FE]"
+              >
+                {lang.toUpperCase()}
+              </button>
+              <button
+                type="button"
                 onClick={() => setMobileSearchOpen((v) => !v)}
-                aria-label="Qidirish"
+                aria-label={t.searchAria}
                 className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl bg-[#F0F3FF] text-[#434A6E] dark:bg-[#313870] dark:text-[#E2E8F0]"
               >
                 {mobileSearchOpen ? <X className="h-4 w-4" /> : <Search className="h-4 w-4" />}
@@ -891,10 +1568,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIsAccountOpen(true)}
-                aria-label="Profil"
+                aria-label={t.profileShort}
                 className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-full bg-gradient-to-br from-[#6366F1] to-[#EC4899] text-[13px] font-bold text-white"
               >
-                {getInitials(currentUser.name)}
+                {getInitials(displayName)}
               </button>
             </div>
           </div>
@@ -908,8 +1585,8 @@ export default function App() {
                   autoFocus
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Hujjat nomi yoki izoh bo'yicha qidiring..."
-                  className="min-h-[42px] w-full rounded-xl border border-[#DCE2F5] bg-[#F5F7FF] pr-3 pl-9 text-[14px] text-[#1A1D38] placeholder:text-[#868EB0] focus:border-[#4F46E5] focus:bg-white focus:outline-none dark:border-[#414B82] dark:bg-[#2B3363] dark:text-white dark:placeholder:text-[#A4B0DA]"
+                  placeholder={t.searchPlaceholder}
+                  className="min-h-[42px] w-full rounded-xl border border-[#DCE2F5] bg-[#F5F7FF] pr-3 pl-9 text-[14px] text-[#1A1D38] placeholder:text-[#868EB0] transition-colors focus:border-[#4F46E5] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/15 dark:border-[#414B82] dark:bg-[#2B3363] dark:text-white dark:placeholder:text-[#A4B0DA] dark:focus:border-[#818CF8] dark:focus:bg-[#333C74]"
                 />
               </div>
             </div>
@@ -929,9 +1606,9 @@ export default function App() {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Hujjat nomi yoki izoh bo'yicha qidiring..."
-                aria-label="Hujjatlar ichida qidirish"
-                className="min-h-[42px] w-full rounded-xl border border-[#E4E8F8] bg-[#F5F7FF] pr-3 pl-10 text-[13.5px] text-[#1A1D38] placeholder:text-[#828AAD] transition-colors focus:border-[#6366F1] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#6366F1]/15 dark:border-[#3D477A] dark:bg-[#2D3466] dark:text-white dark:placeholder:text-[#A5B0DA]"
+                placeholder={t.searchPlaceholder}
+                aria-label={t.searchAria}
+                className="min-h-[42px] w-full rounded-xl border border-[#E4E8F8] bg-[#F5F7FF] pr-3 pl-10 text-[13.5px] text-[#1A1D38] placeholder:text-[#828AAD] transition-colors focus:border-[#6366F1] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#6366F1]/15 dark:border-[#3D477A] dark:bg-[#2D3466] dark:text-white dark:placeholder:text-[#A5B0DA] dark:focus:border-[#818CF8] dark:focus:bg-[#353D78]"
               />
             </div>
 
@@ -943,7 +1620,7 @@ export default function App() {
                     onClick={() => setJoinInviteCode('')}
                     className="min-h-[40px] cursor-pointer rounded-xl border border-[#C4B5FD] bg-[#F5F3FF] px-3.5 text-[13px] font-semibold text-[#6D28D9] hover:bg-[#EDE9FE] whitespace-nowrap dark:border-[#6A4FAD] dark:bg-[#382C66] dark:text-[#DDD6FE]"
                   >
-                    Taklif kodi
+                    {t.inviteCodeBtn}
                   </button>
                   <button
                     type="button"
@@ -951,39 +1628,76 @@ export default function App() {
                     className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#0EA5E9] to-[#4F46E5] px-4 text-[13px] font-semibold text-white shadow-[0_8px_18px_-6px_rgba(79,70,229,0.5)] hover:opacity-95 whitespace-nowrap"
                   >
                     <Users className="h-4 w-4" aria-hidden="true" />
-                    <span>Yangi oila yarating</span>
+                    <span>{t.createNewFamily}</span>
                   </button>
                 </>
               ) : (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => setIsManageGroupOpen(true)}
-                    className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-xl border border-[#E4E8F8] bg-[#F5F7FF] px-3 text-[13px] font-medium text-[#363E66] hover:bg-[#EAEFFF] whitespace-nowrap dark:border-[#3D477A] dark:bg-[#2D3466] dark:text-[#E2E8F0]"
+                  <div
+                    role="tablist"
+                    aria-label={t.managementLabel}
+                    className="inline-flex items-center gap-1 rounded-xl border border-[#E4E8F8] bg-[#F5F7FF] p-1 dark:border-[#3D477A] dark:bg-[#2D3466]"
                   >
-                    <span className="flex -space-x-1.5">
-                      {activeGroup.members.slice(0, 3).map((m, idx) => (
-                        <span
-                          key={m.userId}
-                          className={`flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold text-white ring-2 ring-white dark:ring-[#2D3466] ${
-                            AVATAR_COLORS[idx % AVATAR_COLORS.length]
-                          }`}
-                        >
-                          {getInitials(m.name)}
-                        </span>
-                      ))}
-                    </span>
-                    <span>{activeGroup.name}</span>
-                  </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={!isFamilyMode}
+                      onClick={handleSwitchToPersonal}
+                      className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[12.5px] whitespace-nowrap transition-all ${
+                        !isFamilyMode
+                          ? 'bg-white font-semibold text-[#3730A3] shadow-sm dark:bg-[#46529A] dark:text-white'
+                          : 'font-medium text-[#646B8E] hover:text-[#1A1D38] dark:text-[#B1BAE0]'
+                      }`}
+                    >
+                      <UserRound className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="max-w-[130px] truncate">{displayName}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isFamilyMode}
+                      onClick={() => handleSwitchToFamily(activeGroup.id)}
+                      className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-lg px-3 text-[12.5px] whitespace-nowrap transition-all ${
+                        isFamilyMode
+                          ? 'bg-white font-semibold text-[#0F766E] shadow-sm dark:bg-[#1E6B64] dark:text-white'
+                          : 'font-medium text-[#646B8E] hover:text-[#1A1D38] dark:text-[#B1BAE0]'
+                      }`}
+                    >
+                      <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="max-w-[130px] truncate">{activeGroup.name}</span>
+                    </button>
+                  </div>
 
-                  {myMemberRole === 'admin' && (
+                  {isFamilyMode && (
+                    <button
+                      type="button"
+                      onClick={() => setIsManageGroupOpen(true)}
+                      className="inline-flex min-h-[40px] cursor-pointer items-center gap-2 rounded-xl border border-[#E4E8F8] bg-[#F5F7FF] px-3 text-[13px] font-medium text-[#363E66] hover:bg-[#EAEFFF] whitespace-nowrap dark:border-[#3D477A] dark:bg-[#2D3466] dark:text-[#E2E8F0]"
+                    >
+                      <span className="flex -space-x-1.5">
+                        {activeGroup.members.slice(0, 3).map((m, idx) => (
+                          <span
+                            key={m.userId}
+                            className={`flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold text-white ring-2 ring-white dark:ring-[#2D3466] ${
+                              AVATAR_COLORS[idx % AVATAR_COLORS.length]
+                            }`}
+                          >
+                            {getInitials(m.name)}
+                          </span>
+                        ))}
+                      </span>
+                      <span>{t.membersShort}</span>
+                    </button>
+                  )}
+
+                  {isFamilyMode && myMemberRole === 'admin' && (
                     <button
                       type="button"
                       onClick={() => setIsInviteOpen(true)}
                       className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#7C3AED] px-3.5 text-[13px] font-semibold text-white shadow-[0_8px_18px_-6px_rgba(79,70,229,0.5)] hover:opacity-95 whitespace-nowrap"
                     >
                       <UserPlus className="h-4 w-4" aria-hidden="true" />
-                      <span>A'zo taklif qilish</span>
+                      <span>{t.inviteMemberBtn}</span>
                     </button>
                   )}
                 </>
@@ -991,54 +1705,98 @@ export default function App() {
             </div>
           </div>
 
-          {/* MOBIL YORQIN INDIGO-BINAFSHA BOSH KARTA (Screenshot 3 MyDocs uslubida) */}
-          <section className="mb-4 overflow-hidden rounded-3xl bg-gradient-to-br from-[#35308A] via-[#4F46E5] to-[#7C3AED] p-4 text-white shadow-[0_14px_30px_-10px_rgba(79,70,229,0.5)] lg:hidden">
+          {/* MOBIL SHAXSIY / OILA ALMASHTIRGICH */}
+          {activeGroup && (
+            <div className="mb-3 grid grid-cols-2 gap-1.5 rounded-2xl border border-[#E4E8F8] bg-[#F3F5FF] p-1 lg:hidden dark:border-[#3B4478] dark:bg-[#2B3363]">
+              <button
+                type="button"
+                onClick={handleSwitchToPersonal}
+                className={`inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2.5 text-[13px] transition-all ${
+                  !isFamilyMode
+                    ? 'bg-white font-semibold text-[#3730A3] shadow-sm dark:bg-[#46529A] dark:text-white'
+                    : 'font-medium text-[#646B8E] dark:text-[#B1BAE0]'
+                }`}
+              >
+                <UserRound className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{displayName || t.personalModeLabel}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchToFamily(activeGroup.id)}
+                className={`inline-flex min-h-[40px] cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2.5 text-[13px] transition-all ${
+                  isFamilyMode
+                    ? 'bg-white font-semibold text-[#0F766E] shadow-sm dark:bg-[#1E6B64] dark:text-white'
+                    : 'font-medium text-[#646B8E] dark:text-[#B1BAE0]'
+                }`}
+              >
+                <Users className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{activeGroup.name}</span>
+              </button>
+            </div>
+          )}
+
+          {/* MOBIL BOSH KARTA */}
+          <section
+            className={`mb-4 overflow-hidden rounded-3xl p-4 text-white shadow-[0_14px_30px_-10px_rgba(79,70,229,0.5)] lg:hidden ${
+              isFamilyMode
+                ? 'bg-gradient-to-br from-[#0F766E] via-[#0D9488] to-[#2563EB]'
+                : 'bg-gradient-to-br from-[#35308A] via-[#4F46E5] to-[#7C3AED]'
+            }`}
+          >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-[12px] font-medium text-white/80">
-                  {activeGroup ? `Oila guruhi · ${activeGroup.members.length} a'zo` : 'Shaxsiy ombor'}
+                  {isFamilyMode && activeGroup
+                    ? t.familyGroupLabel(activeGroup.members.length)
+                    : t.cloudVault}
                 </p>
                 <h1 className="mt-0.5 truncate text-[20px] font-bold tracking-[-0.02em]">
-                  {activeGroup ? activeGroup.name : currentUser.name}
+                  {isFamilyMode && activeGroup ? activeGroup.name : displayName}
                 </h1>
                 <p className="mt-1 font-mono text-[12px] text-white/85 tabular-nums">
-                  {totalAccessibleCount} ta hujjat · {formatBytes(storedBytes)} / {quotaMb} MB
+                  {t.docCount(totalAccessibleCount)} · {formatBytes(storedBytes)}
                 </p>
               </div>
 
               <button
                 type="button"
                 onClick={() =>
-                  activeGroup
+                  isFamilyMode && activeGroup
                     ? myMemberRole === 'admin'
                       ? setIsInviteOpen(true)
                       : setIsManageGroupOpen(true)
-                    : setIsCreateGroupOpen(true)
+                    : activeGroup
+                      ? handleSwitchToFamily(activeGroup.id)
+                      : setIsCreateGroupOpen(true)
                 }
                 className="inline-flex min-h-[38px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-white/20 px-3 text-[12.5px] font-semibold text-white backdrop-blur-sm transition-colors active:bg-white/30 whitespace-nowrap"
               >
-                {activeGroup ? (
+                {isFamilyMode && activeGroup ? (
                   myMemberRole === 'admin' ? (
                     <>
                       <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Taklif</span>
+                      <span>{t.inviteShort}</span>
                     </>
                   ) : (
                     <>
                       <Users className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>A'zolar</span>
+                      <span>{t.membersShort}</span>
                     </>
                   )
+                ) : activeGroup ? (
+                  <>
+                    <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t.familyModeLabel}</span>
+                  </>
                 ) : (
                   <>
                     <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Yangi oila</span>
+                    <span>{t.newFamilyShort}</span>
                   </>
                 )}
               </button>
             </div>
 
-            {/* Xotira chizig'i */}
             <svg
               viewBox="0 0 100 5"
               preserveAspectRatio="none"
@@ -1056,12 +1814,33 @@ export default function App() {
             </svg>
           </section>
 
-          {/* Oila a'zolar bo'limini almashtirish qatori (guruh bo'lganda) */}
-          {activeGroup && (
+          {/* Oila a'zolar bo'limini almashtirish qatori (faqat Oila rejimida) */}
+          {isFamilyMode && activeGroup && (
             <div className="no-scrollbar mb-4 flex items-center gap-2 overflow-x-auto pb-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setViewingOwnerId('all');
+                  setSearchQuery('');
+                  setInspectedDocId(null);
+                }}
+                className={`inline-flex min-h-[38px] shrink-0 cursor-pointer items-center gap-2 rounded-xl border px-3.5 text-[13px] whitespace-nowrap transition-all ${
+                  isViewingAllMembers
+                    ? 'border-[#0D9488] bg-[#CCFBF1]/70 font-semibold text-[#0F766E] shadow-sm dark:border-[#2DD4BF] dark:bg-[#19504F] dark:text-white'
+                    : 'border-[#E4E8F8] bg-white font-medium text-[#474F73] hover:bg-[#F5F7FF] dark:border-[#3A4375] dark:bg-[#2A3260] dark:text-[#C5CEEE]'
+                }`}
+              >
+                <Users className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{t.allMembersTab}</span>
+                <span className="font-mono text-[11.5px] opacity-75 tabular-nums">
+                  {activeGroup.members.length}
+                </span>
+              </button>
+
               {activeGroup.members.map((member, idx) => {
-                const isSelf = member.userId === currentUser.id;
-                const isSelected = effectiveOwnerId === member.userId;
+                const isSelf = member.userId === currentUserId;
+                const isSelected = !isViewingAllMembers && effectiveOwnerId === member.userId;
+                const memberSharing = member.shareAllDocs !== false;
                 return (
                   <button
                     key={member.userId}
@@ -1073,32 +1852,63 @@ export default function App() {
                     }}
                     className={`inline-flex min-h-[38px] shrink-0 cursor-pointer items-center gap-2 rounded-xl border px-3 text-[13px] whitespace-nowrap transition-all ${
                       isSelected
-                        ? 'border-[#6366F1] bg-[#EEF2FF] font-semibold text-[#3730A3] shadow-sm dark:border-[#818CF8] dark:bg-[#353C7A] dark:text-white'
+                        ? 'border-[#0D9488] bg-[#CCFBF1]/70 font-semibold text-[#0F766E] shadow-sm dark:border-[#2DD4BF] dark:bg-[#19504F] dark:text-white'
                         : 'border-[#E4E8F8] bg-white font-medium text-[#474F73] hover:bg-[#F5F7FF] dark:border-[#3A4375] dark:bg-[#2A3260] dark:text-[#C5CEEE]'
                     }`}
                   >
                     <span
-                      className={`flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold text-white ${
+                      className={`relative flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold text-white ${
                         AVATAR_COLORS[idx % AVATAR_COLORS.length]
                       }`}
                     >
                       {getInitials(member.name)}
+                      {memberSharing && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full bg-[#10B981] ring-1 ring-white dark:ring-[#2A3260]"
+                        />
+                      )}
                     </span>
-                    <span>{isSelf ? `Siz (${member.name})` : member.name}</span>
-                    <span className="text-[11px] opacity-70">
-                      {member.role === 'admin' ? 'Admin' : "A'zo"}
-                    </span>
+                    <span>{isSelf ? t.youLabel(member.name) : member.name}</span>
                   </button>
                 );
               })}
             </div>
           )}
 
-          {/* MOBIL: Barcha 7 ta bo'lim ekranda darhol ko'rinadigan ikonka to'ri (Screenshot 3!) */}
-          <section aria-label="Bo'limlar" className="mb-5 lg:hidden">
+          {/* Agar foydalanuvchi guruh bo'ylab ulashishni o'chirgan bo'lsa eslatma */}
+          {isFamilyMode &&
+            activeGroup &&
+            activeGroup.members.length > 1 &&
+            !myShareEnabledInActiveGroup && (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#5EEAD4] bg-[#F0FDFA] px-4 py-3 text-[#0F766E] dark:border-[#1F6F69] dark:bg-[#173F42] dark:text-[#CCFBF1]">
+                <div className="min-w-0 flex-1">
+                  <p className="text-[13.5px] font-semibold">{t.groupShareOffWarningTitle}</p>
+                  <p className="mt-0.5 text-[12.5px] opacity-85">{t.groupShareOffWarningBody}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleToggleShareAllDocs(true)}
+                  className="inline-flex min-h-[38px] shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[#0D9488] px-3.5 text-[13px] font-semibold text-white hover:bg-[#0F766E] whitespace-nowrap dark:bg-[#14B8A6] dark:text-[#082F2C]"
+                >
+                  <Share2 className="h-4 w-4" aria-hidden="true" />
+                  <span>{t.groupShareOnBtn}</span>
+                </button>
+              </div>
+            )}
+
+          {/* Muddati yaqinlashgan hujjatlar ogohlantirishi */}
+          <ExpiryAlertsBanner
+            documents={accessibleOwnerDocuments}
+            onOpenDocument={handleOpenDocument}
+            onToast={showToast}
+          />
+
+          {/* MOBIL BO'LIMLAR TO'RI */}
+          <section aria-label={t.categoriesLabel} className="mb-5 lg:hidden">
             <div className="mb-2.5 flex items-center justify-between">
               <h2 className="text-[14.5px] font-bold text-[#1A1D38] dark:text-white">
-                Bo'limlar
+                {t.categoriesLabel}
               </h2>
               {isViewingOwnVault && (
                 <button
@@ -1106,14 +1916,14 @@ export default function App() {
                   onClick={() =>
                     setShareTarget({
                       scope: 'category',
-                      title: activeCategory.title,
+                      title: activeCategoryCopy.title,
                       categoryId: activeCategoryId,
                     })
                   }
                   className="inline-flex cursor-pointer items-center gap-1 text-[12.5px] font-semibold text-[#4F46E5] dark:text-[#A5B4FC]"
                 >
                   <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Bo'limga ruxsat</span>
+                  <span>{t.shareCategoryBtn}</span>
                 </button>
               )}
             </div>
@@ -1142,16 +1952,15 @@ export default function App() {
                       <Icon className="h-5 w-5" aria-hidden="true" />
                     </span>
                     <span className="mt-2 line-clamp-1 w-full text-[12px] font-semibold text-[#1A1D38] dark:text-white">
-                      {category.shortTitle}
+                      {t.categories[category.id].shortTitle}
                     </span>
                     <span className="mt-0.5 font-mono text-[11px] text-[#646B8E] tabular-nums dark:text-[#B1BAE0]">
-                      {count} ta
+                      {count}
                     </span>
                   </button>
                 );
               })}
 
-              {/* 8-katak: Oila / Taklif kodi tezkor tugmasi */}
               <button
                 type="button"
                 onClick={() =>
@@ -1163,30 +1972,36 @@ export default function App() {
                   <Users className="h-5 w-5" aria-hidden="true" />
                 </span>
                 <span className="mt-2 line-clamp-1 w-full text-[12px] font-semibold text-[#1A1D38] dark:text-white">
-                  {activeGroup ? 'A’zolar' : 'Taklif kodi'}
+                  {activeGroup ? t.membersShort : t.inviteCodeBtn}
                 </span>
                 <span className="mt-0.5 text-[11px] text-[#646B8E] dark:text-[#B1BAE0]">
-                  {activeGroup ? `${activeGroup.members.length} nafar` : "Qo'shilish"}
+                  {activeGroup ? t.membersCount(activeGroup.members.length) : t.joinShort}
                 </span>
               </button>
             </div>
           </section>
 
-          {/* DESKTOP: YORQIN PAPKA KARTALARI (Screenshot 1 Folders qatori!) */}
-          <section aria-label="Papkalar" className="mb-6 hidden lg:block">
+          {/* DESKTOP PAPKA KARTALARI */}
+          <section aria-label={t.categoriesLabel} className="mb-6 hidden lg:block">
             <div className="mb-3 flex items-baseline justify-between gap-4">
               <div>
                 <h1 className="text-[24px] font-bold tracking-[-0.025em] text-[#1A1D38] dark:text-white">
-                  {isViewingOwnVault ? 'Hujjatlar' : `${viewingOwnerName} — hujjatlari`}
+                  {isViewingAllMembers && activeGroup
+                    ? t.allMembersDocsHeading(activeGroup.name)
+                    : isViewingOwnVault
+                      ? t.documentsHeading
+                      : t.memberDocsHeading(viewingOwnerName)}
                 </h1>
                 <p className="text-[13px] text-[#646B8E] dark:text-[#B1BAE0]">
-                  {isViewingOwnVault
-                    ? 'Barcha shaxsiy va oilaviy hujjatlaringiz bitta xavfsiz joyda'
-                    : 'Faqat sizga ruxsat berilgan hujjatlar ko‘rsatilmoqda'}
+                  {isViewingAllMembers
+                    ? t.allMembersDocsSub
+                    : isViewingOwnVault
+                      ? t.ownDocsSub
+                      : t.sharedDocsSub}
                 </p>
               </div>
               <span className="font-mono text-[12.5px] font-medium text-[#646B8E] tabular-nums dark:text-[#B1BAE0]">
-                {totalAccessibleCount} ta hujjat
+                {t.docCount(totalAccessibleCount)}
               </span>
             </div>
 
@@ -1196,11 +2011,11 @@ export default function App() {
                 const isActive = category.id === activeCategoryId && !searchQuery.trim();
                 const count = categoryCounts[category.id];
                 const sharedUsers = activeGroup
-                  ? vault.permissions
+                  ? myGrantedPermissions
                       .filter(
                         (p) =>
                           p.groupId === activeGroup.id &&
-                          p.ownerId === currentUser.id &&
+                          p.ownerId === currentUserId &&
                           p.scope === 'category' &&
                           p.categoryId === category.id &&
                           !isPermissionExpired(p)
@@ -1242,10 +2057,10 @@ export default function App() {
                       )}
                     </div>
                     <span className="mt-3 line-clamp-1 text-[14px] font-semibold text-[#1A1D38] dark:text-white">
-                      {category.shortTitle}
+                      {t.categories[category.id].shortTitle}
                     </span>
                     <span className="mt-0.5 font-mono text-[12px] text-[#646B8E] tabular-nums dark:text-[#B1BAE0]">
-                      {count} ta hujjat
+                      {t.docCount(count)}
                     </span>
                   </button>
                 );
@@ -1253,18 +2068,22 @@ export default function App() {
             </div>
           </section>
 
-          {/* Hujjatlar sarlavhasi, Grid/List almashtirgich va + Qo'shish tugmasi */}
+          {/* Hujjatlar sarlavhasi, Grid/List va + Qo'shish */}
           <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2.5">
               <h2 className="truncate text-[17px] font-bold text-[#1A1D38] sm:text-[18px] dark:text-white">
-                {searchQuery.trim() ? 'Qidiruv natijalari' : activeCategory.title}
+                {searchQuery.trim()
+                  ? t.searchResults
+                  : expiryOnlyFilter
+                  ? t.expiryFilterExpiring
+                  : activeCategoryCopy.title}
               </h2>
 
               <div className="flex items-center rounded-xl border border-[#E4E8F8] bg-[#F5F7FF] p-0.5 dark:border-[#3D477A] dark:bg-[#2B3363]">
                 <button
                   type="button"
                   onClick={() => setViewMode('grid')}
-                  aria-label="To'r ko'rinishi"
+                  aria-label={t.gridViewAria}
                   className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors ${
                     viewMode === 'grid'
                       ? 'bg-white text-[#4F46E5] shadow-sm dark:bg-[#3E4885] dark:text-white'
@@ -1276,7 +2095,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setViewMode('list')}
-                  aria-label="Ro'yxat ko'rinishi"
+                  aria-label={t.listViewAria}
                   className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors ${
                     viewMode === 'list'
                       ? 'bg-white text-[#4F46E5] shadow-sm dark:bg-[#3E4885] dark:text-white'
@@ -1286,23 +2105,56 @@ export default function App() {
                   <List className="h-4 w-4" />
                 </button>
               </div>
+
+              {expiringDocCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setExpiryOnlyFilter((v) => !v)}
+                  className={`inline-flex min-h-[34px] cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 text-[12px] font-semibold transition-colors whitespace-nowrap ${
+                    expiryOnlyFilter
+                      ? 'border-[#F59E0B] bg-[#FEF3C7] text-[#92400E] dark:border-[#D97706] dark:bg-[#5A3A12] dark:text-[#FDE68A]'
+                      : 'border-[#E4E8F8] bg-[#F5F7FF] text-[#646B8E] hover:text-[#1A1D38] dark:border-[#3D477A] dark:bg-[#2B3363] dark:text-[#C5CEEE]'
+                  }`}
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {expiryOnlyFilter
+                      ? t.expiryFilterExpiring
+                      : `${t.expiryFilterExpiring} (${expiringDocCount})`}
+                  </span>
+                </button>
+              )}
             </div>
 
-            {isViewingOwnVault && (
-              <div className="flex items-center gap-2">
+            {canAddToOwnVault && (
+              <div className="flex flex-wrap items-center gap-2">
+                {activeCategoryId === 'photos' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPhotoStudioOpen(true);
+                      trackEvent('photo_studio_opened');
+                    }}
+                    className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#0EA5E9] to-[#4F46E5] px-3.5 text-[13.5px] font-semibold text-white shadow-[0_8px_18px_-6px_rgba(14,165,233,0.5)] transition-transform active:scale-[0.98] whitespace-nowrap"
+                  >
+                    <Camera className="h-4 w-4" aria-hidden="true" />
+                    <span>{t.photoStudioBtn}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() =>
                     setShareTarget({
                       scope: 'category',
-                      title: activeCategory.title,
+                      title: activeCategoryCopy.title,
                       categoryId: activeCategoryId,
                     })
                   }
                   className="hidden min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-[#E0E5F8] bg-white px-3 text-[13px] font-medium text-[#363E66] hover:bg-[#F5F7FF] whitespace-nowrap lg:inline-flex dark:border-[#3D477A] dark:bg-[#2A3260] dark:text-[#DCE3FF]"
                 >
                   <Share2 className="h-4 w-4" aria-hidden="true" />
-                  <span>Bo'limga ruxsat</span>
+                  <span>{t.shareCategoryBtn}</span>
                   {activeCategoryShareCount > 0 && (
                     <span className={`font-mono text-[12px] font-semibold ${activeTheme.text}`}>
                       ({activeCategoryShareCount})
@@ -1312,23 +2164,34 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={() => setIsAddOpen(true)}
+                  onClick={() => setIsQuickScannerOpen(true)}
+                  className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl border border-[#BAE6FD] bg-[#F0F9FF] px-3 text-[13px] font-semibold text-[#0369A1] hover:bg-[#E0F2FE] whitespace-nowrap dark:border-[#1E5673] dark:bg-[#16344A] dark:text-[#7DD3FC]"
+                >
+                  <ScanLine className="h-4 w-4" aria-hidden="true" />
+                  <span>{t.scanDocBtn}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingScannedPage(null);
+                    setIsAddOpen(true);
+                  }}
                   className={`inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl px-4 text-[13.5px] font-semibold text-white shadow-[0_8px_18px_-6px_rgba(79,70,229,0.5)] transition-transform active:scale-[0.98] whitespace-nowrap ${activeTheme.button}`}
                 >
                   <Plus className="h-4 w-4" aria-hidden="true" />
-                  <span>Hujjat qo'shish</span>
+                  <span>{t.addDocBtn}</span>
                 </button>
               </div>
             )}
 
             {!isViewingOwnVault && viewingCategoryGrant && (
               <span className={`text-[12.5px] font-semibold ${activeTheme.text}`}>
-                {formatExpiryLabel(viewingCategoryGrant.expiresAt)}
+                {formatExpiryLocalized(viewingCategoryGrant.expiresAt)}
               </span>
             )}
           </div>
 
-          {/* localStorage xatolik xabari */}
           {storageError && (
             <div
               role="alert"
@@ -1341,7 +2204,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setStorageError(null)}
-                aria-label="Xabarni yopish"
+                aria-label={t.dismissAlertAria}
                 className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg hover:bg-[#FFE4E6]"
               >
                 <X className="h-4 w-4" />
@@ -1355,23 +2218,24 @@ export default function App() {
               viewMode === 'list' ? (
                 <div className="space-y-2.5">
                   {visibleDocuments.map((doc) => {
+                    const isDocOwner = doc.ownerId === currentUserId;
                     const sharedCount =
-                      isViewingOwnVault && activeGroup
-                        ? vault.permissions.filter(
+                      isDocOwner && activeGroup
+                        ? myGrantedPermissions.filter(
                             (p) =>
                               p.groupId === activeGroup.id &&
-                              p.ownerId === currentUser.id &&
+                              p.ownerId === currentUserId &&
                               !isPermissionExpired(p) &&
                               ((p.scope === 'document' && p.documentId === doc.id) ||
                                 (p.scope === 'category' && p.categoryId === doc.categoryId))
                           ).length
                         : 0;
-                    const grant = !isViewingOwnVault
+                    const grant = !isDocOwner
                       ? findActiveDocumentGrant(
-                          vault.permissions,
+                          allPermissions,
                           activeGroup?.id ?? null,
                           doc,
-                          currentUser.id
+                          currentUserId
                         )
                       : null;
 
@@ -1380,10 +2244,15 @@ export default function App() {
                         key={doc.id}
                         doc={doc}
                         layout="list"
-                        isOwner={isViewingOwnVault}
+                        isOwner={isDocOwner}
+                        ownerName={
+                          isViewingAllMembers && !isDocOwner
+                            ? memberNameMap.get(doc.ownerId) ?? t.defaultMemberLabel
+                            : null
+                        }
                         isSelected={inspectedDoc?.id === doc.id}
                         sharedCount={sharedCount}
-                        expiryText={grant ? formatExpiryLabel(grant.expiresAt) : null}
+                        expiryText={grant ? formatExpiryLocalized(grant.expiresAt) : null}
                         onSelect={(d) => setInspectedDocId(d.id)}
                         onOpen={handleOpenDocument}
                         onDelete={handleDeleteDocument}
@@ -1402,23 +2271,24 @@ export default function App() {
               ) : (
                 <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2 sm:gap-4 xl:grid-cols-2 2xl:grid-cols-3">
                   {visibleDocuments.map((doc) => {
+                    const isDocOwner = doc.ownerId === currentUserId;
                     const sharedCount =
-                      isViewingOwnVault && activeGroup
-                        ? vault.permissions.filter(
+                      isDocOwner && activeGroup
+                        ? myGrantedPermissions.filter(
                             (p) =>
                               p.groupId === activeGroup.id &&
-                              p.ownerId === currentUser.id &&
+                              p.ownerId === currentUserId &&
                               !isPermissionExpired(p) &&
                               ((p.scope === 'document' && p.documentId === doc.id) ||
                                 (p.scope === 'category' && p.categoryId === doc.categoryId))
                           ).length
                         : 0;
-                    const grant = !isViewingOwnVault
+                    const grant = !isDocOwner
                       ? findActiveDocumentGrant(
-                          vault.permissions,
+                          allPermissions,
                           activeGroup?.id ?? null,
                           doc,
-                          currentUser.id
+                          currentUserId
                         )
                       : null;
 
@@ -1427,10 +2297,15 @@ export default function App() {
                         key={doc.id}
                         doc={doc}
                         layout="grid"
-                        isOwner={isViewingOwnVault}
+                        isOwner={isDocOwner}
+                        ownerName={
+                          isViewingAllMembers && !isDocOwner
+                            ? memberNameMap.get(doc.ownerId) ?? t.defaultMemberLabel
+                            : null
+                        }
                         isSelected={inspectedDoc?.id === doc.id}
                         sharedCount={sharedCount}
-                        expiryText={grant ? formatExpiryLabel(grant.expiresAt) : null}
+                        expiryText={grant ? formatExpiryLocalized(grant.expiresAt) : null}
                         onSelect={(d) => setInspectedDocId(d.id)}
                         onOpen={handleOpenDocument}
                         onDelete={handleDeleteDocument}
@@ -1451,20 +2326,20 @@ export default function App() {
               <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[#C7D2E3] bg-white px-6 py-14 text-center dark:border-[#424C84] dark:bg-[#2A3260]">
                 <Search className="h-8 w-8 text-[#7E86AA]" aria-hidden="true" />
                 <h3 className="mt-3 text-[16px] font-semibold text-[#1A1D38] dark:text-white">
-                  Hech narsa topilmadi
+                  {t.nothingFoundTitle}
                 </h3>
                 <p className="mt-1 max-w-sm text-[13.5px] text-[#646B8E] dark:text-[#B1BAE0]">
-                  «{searchQuery.trim()}» so‘rovi bo‘yicha mos hujjat yo‘q.
+                  {t.nothingFoundBody(searchQuery.trim())}
                 </p>
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
                   className="mt-4 min-h-[40px] cursor-pointer rounded-xl bg-[#EEF2FF] px-4 text-[13px] font-semibold text-[#4F46E5] dark:bg-[#3A437E] dark:text-white"
                 >
-                  Qidiruvni tozalash
+                  {t.clearSearch}
                 </button>
               </div>
-            ) : !isViewingOwnVault ? (
+            ) : !canAddToOwnVault ? (
               <div
                 className={`flex flex-col items-center justify-center rounded-3xl border border-dashed px-6 py-14 text-center ${activeTheme.emptySurface}`}
               >
@@ -1475,12 +2350,19 @@ export default function App() {
                   <Lock className="h-6 w-6" />
                 </span>
                 <h3 className="mt-4 text-[17px] font-semibold text-[#1A1D38] dark:text-white">
-                  Ruxsat berilgan hujjatlar yo‘q
+                  {t.noSharedDocsTitle}
                 </h3>
                 <p className="mt-1.5 max-w-sm text-[13.5px] leading-relaxed text-[#525A7B] dark:text-[#C5CEEE]">
-                  {viewingOwnerName}ning hujjatlari yopiq. U sizga ruxsat berganda shu yerda
-                  ko‘rinadi.
+                  {t.noSharedDocsBody(viewingOwnerName)}
                 </p>
+                <button
+                  type="button"
+                  onClick={handleSwitchToPersonal}
+                  className="mt-4 inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-xl bg-[#EEF2FF] px-4 text-[13px] font-semibold text-[#3730A3] hover:bg-[#E0E7FF] dark:bg-[#363E7C] dark:text-white"
+                >
+                  <UserRound className="h-4 w-4" aria-hidden="true" />
+                  <span>{t.backToPersonalBtn}</span>
+                </button>
               </div>
             ) : (
               <div
@@ -1493,30 +2375,44 @@ export default function App() {
                   <ActiveIcon className="h-7 w-7" />
                 </span>
                 <h3 className="mt-4 text-[17px] font-semibold text-[#1A1D38] dark:text-white">
-                  Bu bo‘limda hali hujjat yo‘q
+                  {t.emptyCategoryTitle}
                 </h3>
                 <p className="mt-1.5 max-w-sm text-[13.5px] leading-relaxed text-[#525A7B] dark:text-[#C5CEEE]">
-                  {activeCategory.emptyHint}
+                  {activeCategoryCopy.emptyHint}
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setIsAddOpen(true)}
-                  className={`mt-5 inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl px-5 text-[14px] font-semibold text-white shadow-[0_8px_18px_-6px_rgba(79,70,229,0.5)] whitespace-nowrap ${activeTheme.button}`}
-                >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  <span>Birinchi hujjatni qo'shish</span>
-                </button>
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                  {activeCategoryId === 'photos' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsPhotoStudioOpen(true);
+                        trackEvent('photo_studio_opened');
+                      }}
+                      className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl bg-gradient-to-r from-[#0EA5E9] to-[#4F46E5] px-5 text-[14px] font-semibold text-white shadow-[0_8px_18px_-6px_rgba(14,165,233,0.5)] whitespace-nowrap"
+                    >
+                      <Camera className="h-4 w-4" aria-hidden="true" />
+                      <span>{t.photoStudioBtn}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setIsAddOpen(true)}
+                    className={`inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-xl px-5 text-[14px] font-semibold text-white shadow-[0_8px_18px_-6px_rgba(79,70,229,0.5)] whitespace-nowrap ${activeTheme.button}`}
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    <span>{t.firstDocBtn}</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
         </main>
 
-        {/* ================= DESKTOP O'NG MA'LUMOT PANELI (Screenshot 1!) ================= */}
+        {/* ================= DESKTOP O'NG MA'LUMOT PANELI ================= */}
         <aside className="hidden w-[292px] shrink-0 flex-col gap-5 border-l border-[#E8ECFA] bg-[#FBFCFF] p-5 xl:flex xl:rounded-r-[28px] dark:border-[#353E72] dark:bg-[#262C5A]">
-          {/* Fayl haqida (tanlangan hujjat) */}
           <div className="rounded-2xl border border-[#E6E9FA] bg-white p-4 shadow-[0_8px_22px_-12px_rgba(79,70,229,0.18)] dark:border-[#3B4478] dark:bg-[#2C3465]">
             <h2 className="mb-3 text-[15px] font-bold text-[#1A1D38] dark:text-white">
-              Hujjat haqida
+              {t.docInfoHeading}
             </h2>
 
             {inspectedDoc ? (
@@ -1526,12 +2422,18 @@ export default function App() {
                   onClick={() => handleOpenDocument(inspectedDoc)}
                   className={`group relative block aspect-[4/3] w-full cursor-pointer overflow-hidden rounded-xl p-1.5 ${CATEGORY_THEMES[inspectedDoc.categoryId].cardMat}`}
                 >
-                  <img
-                    src={inspectedDoc.imageDataUrl}
-                    alt={inspectedDoc.title}
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full rounded-lg object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-                  />
+                  {inspectedDoc.imageDataUrl ? (
+                    <img
+                      src={inspectedDoc.imageDataUrl}
+                      alt={inspectedDoc.title}
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full rounded-lg object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center rounded-lg bg-white/55 dark:bg-[#242B54]/60">
+                      <Loader2 className={`h-6 w-6 animate-spin ${CATEGORY_THEMES[inspectedDoc.categoryId].iconText}`} aria-hidden="true" />
+                    </div>
+                  )}
                   <span
                     aria-hidden="true"
                     className="absolute right-2.5 bottom-2.5 flex h-7 w-7 items-center justify-center rounded-lg bg-[#2B2F63]/70 text-white opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100"
@@ -1546,26 +2448,28 @@ export default function App() {
 
                 <dl className="mt-2.5 space-y-1.5 text-[12.5px]">
                   <div className="flex justify-between gap-2">
-                    <dt className="text-[#7E86AA] dark:text-[#A4B0DA]">Bo'lim</dt>
+                    <dt className="text-[#7E86AA] dark:text-[#A4B0DA]">{t.fieldCategory}</dt>
                     <dd className="truncate font-medium text-[#1A1D38] dark:text-white">
-                      {CATEGORIES.find((c) => c.id === inspectedDoc.categoryId)?.shortTitle}
+                      {t.categories[inspectedDoc.categoryId].shortTitle}
                     </dd>
                   </div>
                   {inspectedDoc.date && (
                     <div className="flex justify-between gap-2">
-                      <dt className="text-[#7E86AA] dark:text-[#A4B0DA]">Sana</dt>
+                      <dt className="text-[#7E86AA] dark:text-[#A4B0DA]">{t.fieldDate}</dt>
                       <dd className="font-mono font-medium text-[#1A1D38] tabular-nums dark:text-white">
-                        {formatUzbekDate(inspectedDoc.date)}
+                        {formatDateLocalized(inspectedDoc.date)}
                       </dd>
                     </div>
                   )}
                   <div className="flex justify-between gap-2">
-                    <dt className="text-[#7E86AA] dark:text-[#A4B0DA]">Hajm</dt>
+                    <dt className="text-[#7E86AA] dark:text-[#A4B0DA]">{t.fieldSize}</dt>
                     <dd className="font-mono font-medium text-[#1A1D38] tabular-nums dark:text-white">
                       {formatBytes(inspectedDoc.sizeBytes)}
                     </dd>
                   </div>
                 </dl>
+
+                <QuickCopyFields doc={inspectedDoc} variant="inspector" onToast={showToast} />
 
                 {inspectedDoc.note && (
                   <p className="mt-3 rounded-xl bg-[#F4F6FF] p-2.5 text-[12.5px] leading-relaxed text-[#474F73] dark:bg-[#232952] dark:text-[#C8D0F0]">
@@ -1579,24 +2483,35 @@ export default function App() {
                     onClick={() => handleOpenDocument(inspectedDoc)}
                     className={`min-h-[38px] flex-1 cursor-pointer rounded-xl text-[13px] font-semibold text-white ${CATEGORY_THEMES[inspectedDoc.categoryId].button}`}
                   >
-                    Ochish
+                    {t.openBtn}
                   </button>
-                  {isViewingOwnVault && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setShareTarget({
-                          scope: 'document',
-                          title: inspectedDoc.title,
-                          categoryId: inspectedDoc.categoryId,
-                          documentId: inspectedDoc.id,
-                        })
-                      }
-                      aria-label="Ruxsat berish"
-                      className="flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[#F1F4FF] text-[#4F46E5] hover:bg-[#E4E9FF] dark:bg-[#363E75] dark:text-[#C4B5FD]"
-                    >
-                      <Share2 className="h-4 w-4" />
-                    </button>
+                  {inspectedDoc.ownerId === currentUserId && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setEditingDoc(inspectedDoc)}
+                        aria-label={t.editDocBtn}
+                        title={t.editDocBtn}
+                        className="flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[#F1F4FF] text-[#4F46E5] hover:bg-[#E4E9FF] dark:bg-[#363E75] dark:text-[#C4B5FD]"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShareTarget({
+                            scope: 'document',
+                            title: inspectedDoc.title,
+                            categoryId: inspectedDoc.categoryId,
+                            documentId: inspectedDoc.id,
+                          })
+                        }
+                        aria-label={t.shareAria(inspectedDoc.title)}
+                        className="flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[#F1F4FF] text-[#4F46E5] hover:bg-[#E4E9FF] dark:bg-[#363E75] dark:text-[#C4B5FD]"
+                      >
+                        <Share2 className="h-4 w-4" />
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
@@ -1606,62 +2521,75 @@ export default function App() {
                   <FolderOpen className="h-6 w-6" aria-hidden="true" />
                 </span>
                 <p className="mt-3 text-[13px] text-[#646B8E] dark:text-[#B1BAE0]">
-                  Biror hujjatni tanlang — batafsil ma'lumot shu yerda ko'rinadi
+                  {t.selectDocHint}
                 </p>
               </div>
             )}
           </div>
 
-          {/* Mavjud xotira — aylana diagramma (Screenshot 1!) */}
           <div className="rounded-2xl border border-[#E6E9FA] bg-white p-4 shadow-[0_8px_22px_-12px_rgba(79,70,229,0.18)] dark:border-[#3B4478] dark:bg-[#2C3465]">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-[15px] font-bold text-[#1A1D38] dark:text-white">
-                Mavjud xotira
+                {t.cloudStorageHeading}
               </h2>
               <Settings2 className="h-4 w-4 text-[#8B92B3]" aria-hidden="true" />
             </div>
             <StorageDonut
               usedBytes={storedBytes}
-              maxBytes={quotaBytes}
-              docCount={vault.documents.length}
+              maxBytes={CLOUD_DISPLAY_QUOTA_BYTES}
+              docCount={myDocuments.length}
             />
+            <p className="mt-2 text-center text-[11.5px] text-[#7E86AA] dark:text-[#A4B0DA]">
+              {t.storageFooter(quotaMb)}
+            </p>
           </div>
         </aside>
       </div>
 
-      {/* ================= MOBIL PASTKI NAVIGATSIYA (Screenshot 3!) ================= */}
+      {/* ================= MOBIL PASTKI NAVIGATSIYA ================= */}
       <nav
-        aria-label="Mobil navigatsiya"
+        aria-label={t.managementLabel}
         className="pb-safe fixed right-0 bottom-0 left-0 z-40 border-t border-[#E4E8F8] bg-white/95 backdrop-blur-md lg:hidden dark:border-[#394278] dark:bg-[#232952]/95"
       >
         <div className="mx-auto grid h-16 max-w-md grid-cols-5 items-center px-2">
           <button
             type="button"
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-            className="flex min-h-[48px] cursor-pointer flex-col items-center justify-center gap-0.5 text-[#4F46E5] dark:text-[#A5B4FC]"
+            className={`flex min-h-[48px] cursor-pointer flex-col items-center justify-center gap-0.5 ${
+              !isFamilyMode
+                ? 'text-[#4F46E5] dark:text-[#A5B4FC]'
+                : 'text-[#646B8E] active:text-[#4F46E5] dark:text-[#B1BAE0]'
+            }`}
           >
             <FolderOpen className="h-5 w-5" aria-hidden="true" />
-            <span className="text-[10.5px] font-semibold">Bo'limlar</span>
+            <span className="text-[10.5px] font-semibold">{t.categoriesLabel}</span>
           </button>
 
           <button
             type="button"
             onClick={() =>
-              activeGroup ? setIsManageGroupOpen(true) : setIsCreateGroupOpen(true)
+              activeGroup
+                ? isFamilyMode
+                  ? setIsManageGroupOpen(true)
+                  : handleSwitchToFamily(activeGroup.id)
+                : setIsCreateGroupOpen(true)
             }
-            className="flex min-h-[48px] cursor-pointer flex-col items-center justify-center gap-0.5 text-[#646B8E] active:text-[#4F46E5] dark:text-[#B1BAE0]"
+            className={`flex min-h-[48px] cursor-pointer flex-col items-center justify-center gap-0.5 ${
+              isFamilyMode
+                ? 'text-[#0D9488] dark:text-[#5EEAD4]'
+                : 'text-[#646B8E] active:text-[#0D9488] dark:text-[#B1BAE0]'
+            }`}
           >
             <Users className="h-5 w-5" aria-hidden="true" />
-            <span className="text-[10.5px] font-medium">Oila</span>
+            <span className="text-[10.5px] font-medium">{t.familyShort}</span>
           </button>
 
-          {/* Markaziy yorqin "+" hujjat qo'shish tugmasi */}
           <div className="flex justify-center">
             <button
               type="button"
-              disabled={!isViewingOwnVault}
+              disabled={!canAddToOwnVault}
               onClick={() => setIsAddOpen(true)}
-              aria-label="Hujjat qo'shish"
+              aria-label={t.addDocBtn}
               className="flex h-12 w-12 -translate-y-2.5 cursor-pointer items-center justify-center rounded-2xl bg-gradient-to-br from-[#38BDF8] via-[#4F46E5] to-[#C026D3] text-white shadow-[0_10px_24px_-6px_rgba(79,70,229,0.75)] transition-transform active:scale-95 disabled:opacity-45"
             >
               <Plus className="h-6 w-6" aria-hidden="true" />
@@ -1674,7 +2602,7 @@ export default function App() {
             className="flex min-h-[48px] cursor-pointer flex-col items-center justify-center gap-0.5 text-[#646B8E] active:text-[#4F46E5] dark:text-[#B1BAE0]"
           >
             <Eye className="h-5 w-5" aria-hidden="true" />
-            <span className="text-[10.5px] font-medium">Tarix</span>
+            <span className="text-[10.5px] font-medium">{t.historyShort}</span>
           </button>
 
           <button
@@ -1683,7 +2611,7 @@ export default function App() {
             className="flex min-h-[48px] cursor-pointer flex-col items-center justify-center gap-0.5 text-[#646B8E] active:text-[#4F46E5] dark:text-[#B1BAE0]"
           >
             <UserRound className="h-5 w-5" aria-hidden="true" />
-            <span className="text-[10.5px] font-medium">Profil</span>
+            <span className="text-[10.5px] font-medium">{t.profileShort}</span>
           </button>
         </div>
       </nav>
@@ -1691,22 +2619,59 @@ export default function App() {
       {/* ================= BARCHA MODALLAR ================= */}
       <AddDocumentModal
         isOpen={isAddOpen}
-        ownerId={currentUser.id}
+        ownerId={currentUserId}
         defaultCategoryId={activeCategoryId}
-        onClose={() => setIsAddOpen(false)}
+        initialScannedPage={pendingScannedPage}
+        onClose={() => {
+          setIsAddOpen(false);
+          setPendingScannedPage(null);
+        }}
         onSave={handleSaveDocument}
       />
 
+      <DocumentScannerModal
+        isOpen={isQuickScannerOpen}
+        onClose={() => setIsQuickScannerOpen(false)}
+        onComplete={(result) => {
+          setPendingScannedPage(result);
+          setIsAddOpen(true);
+        }}
+      />
+
+      <PhotoStudioModal
+        isOpen={isPhotoStudioOpen}
+        ownerId={currentUserId}
+        onClose={() => setIsPhotoStudioOpen(false)}
+        onSave={handleSaveDocument}
+        onStudioExport={() => void recordDailyCounter(firebaseUser, 'studioExports')}
+      />
+
+      {isAdmin && (
+        <AdminStatsModal
+          isOpen={isAdminStatsOpen}
+          onClose={() => setIsAdminStatsOpen(false)}
+        />
+      )}
+
       <DocumentLightbox
         doc={selectedDoc}
-        canDelete={Boolean(selectedDoc && selectedDoc.ownerId === currentUser.id)}
+        canDelete={Boolean(selectedDoc && selectedDoc.ownerId === currentUserId)}
         ownerName={
-          selectedDoc && selectedDoc.ownerId !== currentUser.id
-            ? viewingOwnerName
+          selectedDoc && selectedDoc.ownerId !== currentUserId
+            ? memberNameMap.get(selectedDoc.ownerId) ?? t.defaultMemberLabel
             : undefined
         }
-        onClose={() => setSelectedDoc(null)}
+        onClose={() => setSelectedDocId(null)}
         onDelete={handleDeleteDocument}
+        onEdit={(d) => setEditingDoc(d)}
+        onToast={showToast}
+      />
+
+      <EditDocumentModal
+        doc={editingDoc}
+        onClose={() => setEditingDoc(null)}
+        onSave={handleUpdateDocumentMetadata}
+        onToast={showToast}
       />
 
       <CreateGroupModal
@@ -1718,58 +2683,65 @@ export default function App() {
       <InviteMemberModal
         isOpen={isInviteOpen}
         group={activeGroup}
-        invites={vault.invites}
+        invites={invites}
         onClose={() => setIsInviteOpen(false)}
         onCreateInvite={handleCreateInvite}
         onRevokeInvite={handleRevokeInvite}
-        onOpenJoinCode={(code) => {
-          setIsInviteOpen(false);
-          setJoinInviteCode(code);
-        }}
       />
 
       <JoinInviteModal
         isOpen={joinInviteCode !== null}
         initialCode={joinInviteCode ?? ''}
-        invites={vault.invites}
+        defaultMemberName={displayName}
         onClose={() => setJoinInviteCode(null)}
+        onLookupInvite={lookupInviteCloud}
         onAcceptInvite={handleAcceptInvite}
       />
 
       <ManageGroupModal
         isOpen={isManageGroupOpen}
         group={activeGroup}
-        currentUserId={currentUser.id}
+        currentUserId={currentUserId}
         onClose={() => setIsManageGroupOpen(false)}
         onChangeRole={handleChangeMemberRole}
         onRemoveMember={handleRemoveMember}
         onLeaveGroup={handleLeaveGroup}
         onDeleteGroup={handleDeleteGroup}
         onOpenInvite={() => setIsInviteOpen(true)}
+        onToggleShareAllDocs={handleToggleShareAllDocs}
       />
 
       <AccountModal
         isOpen={isAccountOpen}
-        users={vault.users}
-        currentUserId={currentUser.id}
+        users={[currentUserProfile]}
+        currentUserId={currentUserId}
+        userEmail={firebaseUser.email}
+        appLockConfig={appLockConfig}
         onClose={() => setIsAccountOpen(false)}
-        onSwitchUser={handleSwitchUser}
         onUpdateProfile={handleUpdateProfile}
+        onSaveAppLock={handleSaveAppLock}
+        onUpdateAppLockTimeout={handleUpdateAppLockTimeout}
+        onRemoveAppLock={handleRemoveAppLock}
+        onResetAppLockViaGoogle={handleResetAppLockViaGoogle}
+        onLockNow={handleLockNow}
         onOpenJoinInvite={() => setJoinInviteCode('')}
+        onSignOut={() => void handleSignOut()}
       />
 
       <ShareModal
         isOpen={shareTarget !== null}
         target={shareTarget}
         group={activeGroup}
-        currentUserId={currentUser.id}
-        permissions={vault.permissions}
-        accessLogs={vault.accessLogs}
+        currentUserId={currentUserId}
+        permissions={myGrantedPermissions}
+        accessLogs={myAccessLogs}
         onClose={() => setShareTarget(null)}
         onGrant={handleGrantPermission}
+        onGrantAllCategories={handleGrantAllCategories}
         onRevoke={handleRevokePermission}
         onOpenCreateGroup={() => setIsCreateGroupOpen(true)}
         onOpenInvite={() => setIsInviteOpen(true)}
+        onOpenManageGroup={() => setIsManageGroupOpen(true)}
       />
 
       <AccessHistoryModal
@@ -1778,7 +2750,6 @@ export default function App() {
         onClose={() => setIsHistoryOpen(false)}
       />
 
-      {/* Qisqa tasdiq xabari (toast) */}
       {toastMessage && (
         <div
           role="status"
@@ -1789,7 +2760,8 @@ export default function App() {
           <span className="whitespace-nowrap">{toastMessage}</span>
         </div>
       )}
-      {/* Oflayn rejim xabari */}
+
+      <PWAInstallPrompt hasBottomNav />
       <OfflineIndicator />
     </div>
   );

@@ -1,0 +1,925 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net — default deny all paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Primitives ----------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAppAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email == 'davlatovortiqboy379@gmail.com';
+    }
+
+    function isValidDailyKey(dateKey) {
+      return dateKey is string
+        && dateKey.size() == 10
+        && dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPermId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 240 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCategory(catId) {
+      return catId in [
+        'passports',
+        'birth_certs',
+        'marriage_certs',
+        'diplomas',
+        'property',
+        'photos',
+        'other'
+      ];
+    }
+
+    function isValidRole(role) {
+      return role in ['admin', 'member'];
+    }
+
+    function isGroupMember(groupId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid));
+    }
+
+    function isGroupAdmin(groupId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function hasActiveDocGrant(ownerId, granteeId, docId) {
+      let permPath = /databases/$(database)/documents/permissions/$(ownerId + '_' + granteeId + '_doc_' + docId);
+      return exists(permPath)
+        && (get(permPath).data.expiresAt == null || get(permPath).data.expiresAt > request.time)
+        && isGroupMember(get(permPath).data.groupId)
+        && exists(/databases/$(database)/documents/groups/$(get(permPath).data.groupId)/members/$(ownerId));
+    }
+
+    function hasActiveCategoryGrant(ownerId, granteeId, catId) {
+      let permPath = /databases/$(database)/documents/permissions/$(ownerId + '_' + granteeId + '_cat_' + catId);
+      return exists(permPath)
+        && (get(permPath).data.expiresAt == null || get(permPath).data.expiresAt > request.time)
+        && isGroupMember(get(permPath).data.groupId)
+        && exists(/databases/$(database)/documents/groups/$(get(permPath).data.groupId)/members/$(ownerId));
+    }
+
+    function expectedPermId(data) {
+      return data.scope == 'document'
+        ? (data.ownerId + '_' + data.granteeId + '_doc_' + data.documentId)
+        : (data.ownerId + '_' + data.granteeId + '_cat_' + data.categoryId);
+    }
+
+    function isValidSharedGroupIds(data) {
+      return !('sharedGroupIds' in data)
+        || (
+          data.sharedGroupIds is list
+          && data.sharedGroupIds.size() <= 3
+          && (data.sharedGroupIds.size() < 1 || isValidId(data.sharedGroupIds[0]))
+          && (data.sharedGroupIds.size() < 2 || isValidId(data.sharedGroupIds[1]))
+          && (data.sharedGroupIds.size() < 3 || isValidId(data.sharedGroupIds[2]))
+        );
+    }
+
+    function isSharingMemberInGroup(groupId, ownerId) {
+      let memberPath = /databases/$(database)/documents/groups/$(groupId)/members/$(ownerId);
+      return isGroupMember(groupId)
+        && exists(memberPath)
+        && get(memberPath).data.get('shareAllDocs', true) == true;
+    }
+
+    function sharesGroupWithViewer(ownerId) {
+      let ownerPath = /databases/$(database)/documents/users/$(ownerId);
+      let gids = exists(ownerPath) ? get(ownerPath).data.get('sharedGroupIds', []) : [];
+      return isSignedIn()
+        && ownerId != request.auth.uid
+        && (
+          (gids.size() > 0 && isSharingMemberInGroup(gids[0], ownerId))
+          || (gids.size() > 1 && isSharingMemberInGroup(gids[1], ownerId))
+          || (gids.size() > 2 && isSharingMemberInGroup(gids[2], ownerId))
+        );
+    }
+
+    function hasGroupShareInGroup(groupId, ownerId) {
+      let ownerPath = /databases/$(database)/documents/users/$(ownerId);
+      return isSignedIn()
+        && ownerId != request.auth.uid
+        && exists(ownerPath)
+        && groupId in get(ownerPath).data.get('sharedGroupIds', [])
+        && isSharingMemberInGroup(groupId, ownerId);
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidUserPublic(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'sharedGroupIds', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 60
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500 && data.photoURL.matches('^https://[^\\s"<>]+$')))
+        && isValidSharedGroupIds(data)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll(['uid', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'contact', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && (!('email' in data) || (data.email is string && data.email.size() <= 120))
+        && (!('contact' in data) || (data.contact is string && data.contact.size() <= 80))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppLock(data, userId) {
+      return data.keys().hasAll(['uid', 'salt', 'hash', 'iterations', 'autoLockMinutes', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'salt', 'hash', 'iterations', 'autoLockMinutes', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.salt is string
+        && data.salt.size() >= 16
+        && data.salt.size() <= 64
+        && data.salt.matches('^[A-Za-z0-9+/=]+$')
+        && data.hash is string
+        && data.hash.size() >= 32
+        && data.hash.size() <= 128
+        && data.hash.matches('^[A-Za-z0-9+/=]+$')
+        && data.iterations is int
+        && data.iterations >= 100000
+        && data.iterations <= 1000000
+        && data.autoLockMinutes in [0, 1, 5, 15, 30]
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGroup(data, groupId) {
+      return data.keys().hasAll(['id', 'name', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'ownerId', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == groupId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 60
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGroupMember(data, memberId) {
+      return data.keys().hasAll(['userId', 'name', 'role', 'joinedAt'])
+        && data.keys().hasOnly(['userId', 'name', 'role', 'shareAllDocs', 'inviteCode', 'joinedAt'])
+        && isValidId(data.userId)
+        && data.userId == memberId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 60
+        && isValidRole(data.role)
+        && (!('shareAllDocs' in data) || data.shareAllDocs is bool)
+        && (!('inviteCode' in data) || (data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 16 && data.inviteCode.matches('^[A-Z0-9]+$')))
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidGroupMembershipIndex(data, groupId) {
+      return data.keys().hasAll(['groupId', 'groupName', 'role', 'joinedAt'])
+        && data.keys().hasOnly(['groupId', 'groupName', 'role', 'joinedAt'])
+        && isValidId(data.groupId)
+        && data.groupId == groupId
+        && data.groupName is string
+        && data.groupName.size() >= 1
+        && data.groupName.size() <= 60
+        && isValidRole(data.role)
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidInvite(data, code) {
+      return data.keys().hasAll([
+          'code',
+          'groupId',
+          'groupName',
+          'role',
+          'invitedById',
+          'invitedByName',
+          'used',
+          'acceptedByUserId',
+          'createdAt',
+          'expiresAt'
+        ])
+        && data.keys().hasOnly([
+          'code',
+          'groupId',
+          'groupName',
+          'suggestedName',
+          'role',
+          'invitedById',
+          'invitedByName',
+          'used',
+          'acceptedByUserId',
+          'createdAt',
+          'expiresAt'
+        ])
+        && data.code is string
+        && data.code == code
+        && data.code.size() >= 6
+        && data.code.size() <= 16
+        && data.code.matches('^[A-Z0-9]+$')
+        && isValidId(data.groupId)
+        && data.groupName is string
+        && data.groupName.size() >= 1
+        && data.groupName.size() <= 60
+        && (!('suggestedName' in data) || (data.suggestedName is string && data.suggestedName.size() <= 60))
+        && isValidRole(data.role)
+        && isValidId(data.invitedById)
+        && data.invitedByName is string
+        && data.invitedByName.size() >= 1
+        && data.invitedByName.size() <= 60
+        && data.used is bool
+        && (data.acceptedByUserId == null || isValidId(data.acceptedByUserId))
+        && data.createdAt is timestamp
+        && data.expiresAt is timestamp;
+    }
+
+    function isValidDocument(data, ownerId, categoryId, docId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'categoryId',
+          'title',
+          'imageWidth',
+          'imageHeight',
+          'sizeBytes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'categoryId',
+          'title',
+          'date',
+          'issuedDate',
+          'expiryDate',
+          'docNumber',
+          'pinfl',
+          'pageCount',
+          'note',
+          'imageWidth',
+          'imageHeight',
+          'sizeBytes',
+          'originalSizeBytes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == docId
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && isValidCategory(data.categoryId)
+        && data.categoryId == categoryId
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && (!('date' in data) || (data.date is string && data.date.size() <= 10 && data.date.matches('^(\\d{4}-\\d{2}-\\d{2})?$')))
+        && (!('issuedDate' in data) || (data.issuedDate is string && data.issuedDate.size() <= 10 && data.issuedDate.matches('^(\\d{4}-\\d{2}-\\d{2})?$')))
+        && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 10 && data.expiryDate.matches('^(\\d{4}-\\d{2}-\\d{2})?$')))
+        && (!('docNumber' in data) || (data.docNumber is string && data.docNumber.size() <= 40))
+        && (!('pinfl' in data) || (data.pinfl is string && data.pinfl.size() <= 20 && data.pinfl.matches('^[0-9A-Za-z\\s-]{0,20}$')))
+        && (!('pageCount' in data) || (data.pageCount is int && data.pageCount >= 1 && data.pageCount <= 12))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 320))
+        && data.imageWidth is int
+        && data.imageWidth >= 1
+        && data.imageWidth <= 5000
+        && data.imageHeight is int
+        && data.imageHeight >= 1
+        && data.imageHeight <= 5000
+        && data.sizeBytes is int
+        && data.sizeBytes >= 1
+        && data.sizeBytes <= 1000000
+        && (!('originalSizeBytes' in data) || (data.originalSizeBytes is int && data.originalSizeBytes >= 0 && data.originalSizeBytes <= 50000000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentImage(data, ownerId, categoryId, docId) {
+      return data.keys().hasAll(['id', 'ownerId', 'categoryId', 'imageDataUrl', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'categoryId', 'imageDataUrl', 'createdAt'])
+        && isValidId(data.id)
+        && data.id == docId
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && isValidCategory(data.categoryId)
+        && data.categoryId == categoryId
+        && data.imageDataUrl is string
+        && data.imageDataUrl.size() >= 20
+        && data.imageDataUrl.size() <= 750000
+        && data.imageDataUrl.matches('^data:image/(jpeg|png|webp);base64,.*')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDocumentPage(data, ownerId, categoryId, docId, pageIndex) {
+      return data.keys().hasAll(['id', 'docId', 'ownerId', 'categoryId', 'pageNumber', 'imageDataUrl', 'createdAt'])
+        && data.keys().hasOnly(['id', 'docId', 'ownerId', 'categoryId', 'pageNumber', 'imageDataUrl', 'createdAt'])
+        && data.id is string
+        && data.id == pageIndex
+        && data.id.matches('^([2-9]|1[0-2])$')
+        && isValidId(data.docId)
+        && data.docId == docId
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerId
+        && isValidCategory(data.categoryId)
+        && data.categoryId == categoryId
+        && data.pageNumber is int
+        && data.pageNumber >= 2
+        && data.pageNumber <= 12
+        && data.imageDataUrl is string
+        && data.imageDataUrl.size() >= 20
+        && data.imageDataUrl.size() <= 750000
+        && data.imageDataUrl.matches('^data:image/(jpeg|png|webp);base64,.*')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPermission(data, permId) {
+      return data.keys().hasAll([
+          'id',
+          'groupId',
+          'ownerId',
+          'granteeId',
+          'scope',
+          'categoryId',
+          'createdAt',
+          'expiresAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'groupId',
+          'ownerId',
+          'granteeId',
+          'scope',
+          'documentId',
+          'categoryId',
+          'documentTitle',
+          'createdAt',
+          'expiresAt'
+        ])
+        && isValidPermId(data.id)
+        && data.id == permId
+        && isValidId(data.groupId)
+        && isValidId(data.ownerId)
+        && isValidId(data.granteeId)
+        && data.ownerId != data.granteeId
+        && data.scope in ['document', 'category']
+        && isValidCategory(data.categoryId)
+        && (data.scope == 'category'
+          ? (!('documentId' in data) || data.documentId == null)
+          : ('documentId' in data && isValidId(data.documentId)))
+        && (!('documentTitle' in data) || (data.documentTitle is string && data.documentTitle.size() <= 120))
+        && data.createdAt is timestamp
+        && (data.expiresAt == null || data.expiresAt is timestamp);
+    }
+
+    function isValidAccessLog(data, logId) {
+      return data.keys().hasAll([
+          'id',
+          'groupId',
+          'ownerId',
+          'documentId',
+          'documentTitle',
+          'categoryId',
+          'viewerId',
+          'viewerName',
+          'viewedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'groupId',
+          'ownerId',
+          'documentId',
+          'documentTitle',
+          'categoryId',
+          'viewerId',
+          'viewerName',
+          'viewedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == logId
+        && isValidId(data.groupId)
+        && isValidId(data.ownerId)
+        && isValidId(data.documentId)
+        && data.documentTitle is string
+        && data.documentTitle.size() >= 1
+        && data.documentTitle.size() <= 120
+        && isValidCategory(data.categoryId)
+        && isValidId(data.viewerId)
+        && data.viewerName is string
+        && data.viewerName.size() >= 1
+        && data.viewerName.size() <= 60
+        && data.viewedAt is timestamp;
+    }
+
+    // ---------- Users (Public Display + Isolated PII Private) ----------
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserPublic(incoming(), userId)
+        && isOwner(userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserPublic(incoming(), userId)
+        && isOwner(userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'sharedGroupIds', 'updatedAt']);
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isVerifiedUser() && isValidId(userId) && docId == 'profile' && isOwner(userId);
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && docId == 'profile'
+          && isValidUserPrivate(incoming(), userId)
+          && isOwner(userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && docId == 'profile'
+          && isValidUserPrivate(incoming(), userId)
+          && isOwner(userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'contact', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /private/appLock {
+        allow get: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isOwner(userId)
+          && isValidAppLock(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isOwner(userId)
+          && isValidAppLock(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['salt', 'hash', 'iterations', 'autoLockMinutes', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+      }
+
+      match /groupMemberships/{groupId} {
+        allow get: if isVerifiedUser() && isValidId(userId) && isValidId(groupId) && isOwner(userId);
+        allow list: if isVerifiedUser() && isOwner(userId);
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(groupId)
+          && isValidGroupMembershipIndex(incoming(), groupId)
+          && isOwner(userId)
+          && incoming().joinedAt == request.time
+          && getAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(userId)).data.role == incoming().role;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(groupId)
+          && isValidGroupMembershipIndex(incoming(), groupId)
+          && isOwner(userId)
+          && incoming().groupId == existing().groupId
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['groupName', 'role'])
+          && get(/databases/$(database)/documents/groups/$(groupId)/members/$(userId)).data.role == incoming().role;
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(groupId)
+          && (isOwner(userId) || isGroupAdmin(groupId));
+      }
+
+      // Personal documents & write-once separated images
+      match /categories/{categoryId}/documents/{docId} {
+        allow get: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidCategory(categoryId)
+          && isValidId(docId)
+          && (
+            isOwner(userId)
+            || sharesGroupWithViewer(userId)
+            || hasActiveDocGrant(userId, request.auth.uid, docId)
+            || hasActiveCategoryGrant(userId, request.auth.uid, categoryId)
+          );
+        allow list: if isVerifiedUser()
+          && isValidCategory(categoryId)
+          && (
+            isOwner(userId)
+            || sharesGroupWithViewer(userId)
+            || hasActiveCategoryGrant(userId, request.auth.uid, categoryId)
+          );
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidCategory(categoryId)
+          && isValidId(docId)
+          && isValidDocument(incoming(), userId, categoryId, docId)
+          && isOwner(userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidCategory(categoryId)
+          && isValidId(docId)
+          && isValidDocument(incoming(), userId, categoryId, docId)
+          && isOwner(userId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().categoryId == existing().categoryId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'date',
+            'issuedDate',
+            'expiryDate',
+            'docNumber',
+            'pinfl',
+            'pageCount',
+            'note',
+            'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidCategory(categoryId)
+          && isValidId(docId)
+          && isOwner(userId);
+      }
+
+      match /categories/{categoryId}/documentImages/{docId} {
+        allow get: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidCategory(categoryId)
+          && isValidId(docId)
+          && (
+            isOwner(userId)
+            || sharesGroupWithViewer(userId)
+            || hasActiveDocGrant(userId, request.auth.uid, docId)
+            || hasActiveCategoryGrant(userId, request.auth.uid, categoryId)
+          );
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidCategory(categoryId)
+          && isValidId(docId)
+          && isValidDocumentImage(incoming(), userId, categoryId, docId)
+          && isOwner(userId)
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/categories/$(categoryId)/documents/$(docId));
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidCategory(categoryId)
+          && isValidId(docId)
+          && isOwner(userId);
+
+        match /pages/{pageIndex} {
+          allow get: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidCategory(categoryId)
+            && isValidId(docId)
+            && pageIndex.matches('^([2-9]|1[0-2])$')
+            && (
+              isOwner(userId)
+              || sharesGroupWithViewer(userId)
+              || hasActiveDocGrant(userId, request.auth.uid, docId)
+              || hasActiveCategoryGrant(userId, request.auth.uid, categoryId)
+            );
+          allow list: if false;
+          allow create: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidCategory(categoryId)
+            && isValidId(docId)
+            && isValidDocumentPage(incoming(), userId, categoryId, docId, pageIndex)
+            && isOwner(userId)
+            && incoming().createdAt == request.time
+            && existsAfter(/databases/$(database)/documents/users/$(userId)/categories/$(categoryId)/documents/$(docId));
+          allow update: if false;
+          allow delete: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidCategory(categoryId)
+            && isValidId(docId)
+            && pageIndex.matches('^([2-9]|1[0-2])$')
+            && isOwner(userId);
+        }
+      }
+    }
+
+    // ---------- Family Groups & Members Subcollection ----------
+    match /groups/{groupId} {
+      allow get: if isVerifiedUser()
+        && isValidId(groupId)
+        && (isGroupMember(groupId) || existing().ownerId == request.auth.uid);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(groupId)
+        && isValidGroup(incoming(), groupId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid));
+      allow update: if isVerifiedUser()
+        && isValidId(groupId)
+        && isValidGroup(incoming(), groupId)
+        && isGroupAdmin(groupId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+      allow delete: if isVerifiedUser()
+        && isValidId(groupId)
+        && existing().ownerId == request.auth.uid;
+
+      match /members/{memberId} {
+        allow get: if isVerifiedUser() && isValidId(groupId) && isValidId(memberId) && isGroupMember(groupId);
+        allow list: if isVerifiedUser() && isGroupMember(groupId);
+        allow create: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(memberId)
+          && isValidGroupMember(incoming(), memberId)
+          && memberId == request.auth.uid
+          && incoming().joinedAt == request.time
+          && (
+            // Action 1: Group creator bootstrapping themselves as admin
+            (
+              incoming().role == 'admin'
+              && !('inviteCode' in incoming())
+              && getAfter(/databases/$(database)/documents/groups/$(groupId)).data.ownerId == request.auth.uid
+            )
+            ||
+            // Action 2: Joining via valid, unused, unexpired invite code atomically
+            (
+              'inviteCode' in incoming()
+              && exists(/databases/$(database)/documents/invites/$(incoming().inviteCode))
+              && get(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.groupId == groupId
+              && get(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.role == incoming().role
+              && get(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.used == false
+              && get(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.expiresAt > request.time
+              && getAfter(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.used == true
+              && getAfter(/databases/$(database)/documents/invites/$(incoming().inviteCode)).data.acceptedByUserId == request.auth.uid
+            )
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(memberId)
+          && isValidGroupMember(incoming(), memberId)
+          && incoming().userId == existing().userId
+          && incoming().joinedAt == existing().joinedAt
+          && (
+            // Action: Self display name or unified group-wide sharing update
+            (
+              isOwner(memberId)
+              && incoming().role == existing().role
+              && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'shareAllDocs'])
+            )
+            ||
+            // Action: Admin updates non-owner member role or name
+            (
+              isGroupAdmin(groupId)
+              && memberId != get(/databases/$(database)/documents/groups/$(groupId)).data.ownerId
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'name'])
+            )
+          );
+        allow delete: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(memberId)
+          && (
+            isOwner(memberId)
+            || (isGroupAdmin(groupId) && memberId != get(/databases/$(database)/documents/groups/$(groupId)).data.ownerId)
+          );
+      }
+    }
+
+    // ---------- Single-Use Expiring Invites ----------
+    match /invites/{code} {
+      allow get: if isVerifiedUser() && isValidId(code);
+      allow list: if isVerifiedUser() && resource.data.invitedById == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(code)
+        && code.size() >= 10
+        && isValidInvite(incoming(), code)
+        && incoming().invitedById == request.auth.uid
+        && incoming().used == false
+        && incoming().acceptedByUserId == null
+        && incoming().createdAt == request.time
+        && incoming().expiresAt > request.time
+        && incoming().expiresAt <= request.time + duration.value(30, 'd')
+        && isGroupAdmin(incoming().groupId);
+      allow update: if isVerifiedUser()
+        && isValidId(code)
+        && isValidInvite(incoming(), code)
+        && existing().used == false
+        && existing().expiresAt > request.time
+        && incoming().used == true
+        && incoming().acceptedByUserId == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['used', 'acceptedByUserId'])
+        && existsAfter(/databases/$(database)/documents/groups/$(existing().groupId)/members/$(request.auth.uid));
+      allow delete: if isVerifiedUser()
+        && isValidId(code)
+        && (existing().invitedById == request.auth.uid || isGroupAdmin(existing().groupId));
+    }
+
+    // ---------- Deterministic Expiring Permissions ----------
+    match /permissions/{permId} {
+      allow get: if isVerifiedUser()
+        && isValidPermId(permId)
+        && (existing().ownerId == request.auth.uid || existing().granteeId == request.auth.uid);
+      allow list: if isVerifiedUser()
+        && (resource.data.ownerId == request.auth.uid || resource.data.granteeId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidPermId(permId)
+        && isValidPermission(incoming(), permId)
+        && permId == expectedPermId(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && (incoming().expiresAt == null || incoming().expiresAt > request.time)
+        && isGroupMember(incoming().groupId)
+        && exists(/databases/$(database)/documents/groups/$(incoming().groupId)/members/$(incoming().granteeId))
+        && (
+          incoming().scope == 'category'
+          || exists(/databases/$(database)/documents/users/$(incoming().ownerId)/categories/$(incoming().categoryId)/documents/$(incoming().documentId))
+        );
+      allow update: if isVerifiedUser()
+        && isValidPermId(permId)
+        && isValidPermission(incoming(), permId)
+        && existing().ownerId == request.auth.uid
+        && isGroupMember(existing().groupId)
+        && incoming().id == existing().id
+        && incoming().groupId == existing().groupId
+        && incoming().ownerId == existing().ownerId
+        && incoming().granteeId == existing().granteeId
+        && incoming().scope == existing().scope
+        && incoming().categoryId == existing().categoryId
+        && incoming().createdAt == existing().createdAt
+        && (incoming().expiresAt == null || incoming().expiresAt > request.time)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['expiresAt']);
+      allow delete: if isVerifiedUser()
+        && isValidPermId(permId)
+        && (
+          existing().ownerId == request.auth.uid
+          || existing().granteeId == request.auth.uid
+          || isGroupAdmin(existing().groupId)
+        );
+    }
+
+    // ---------- Immutable Access Logs ----------
+    match /accessLogs/{logId} {
+      allow get: if isVerifiedUser() && isValidId(logId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidAccessLog(incoming(), logId)
+        && incoming().viewerId == request.auth.uid
+        && incoming().ownerId != request.auth.uid
+        && incoming().viewedAt == request.time
+        && isGroupMember(incoming().groupId)
+        && exists(/databases/$(database)/documents/users/$(incoming().ownerId)/categories/$(incoming().categoryId)/documents/$(incoming().documentId))
+        && (
+          hasGroupShareInGroup(incoming().groupId, incoming().ownerId)
+          || hasActiveDocGrant(incoming().ownerId, request.auth.uid, incoming().documentId)
+          || hasActiveCategoryGrant(incoming().ownerId, request.auth.uid, incoming().categoryId)
+        );
+      allow update, delete: if false;
+    }
+
+    // ---------- Owner-Only Anonymous App Statistics ----------
+    function isValidStatsDailyShape(data, dateKey) {
+      return data.keys().hasAll(['dateKey', 'updatedAt'])
+        && data.keys().hasOnly([
+          'dateKey',
+          'activeUsers',
+          'newUsers',
+          'installs',
+          'docsSaved',
+          'photosSaved',
+          'studioExports',
+          'groupsCreated',
+          'langUz',
+          'langEn',
+          'langRu',
+          'updatedAt'
+        ])
+        && data.dateKey == dateKey
+        && isValidDailyKey(data.dateKey)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInitialCounter(data, field) {
+      return !(field in data)
+        || (data[field] is int && data[field] >= 0 && data[field] <= 1);
+    }
+
+    function isValidCounterInc(field) {
+      return !(field in incoming())
+        || (
+          incoming()[field] is int
+          && incoming()[field] >= existing().get(field, 0)
+          && incoming()[field] <= existing().get(field, 0) + 1
+        );
+    }
+
+    function isValidAppStatsUser(data, userId) {
+      return data.keys().hasAll(['uid', 'firstSeenAt', 'lastSeenAt', 'installed', 'lastLang'])
+        && data.keys().hasOnly(['uid', 'firstSeenAt', 'lastSeenAt', 'installed', 'lastLang'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.firstSeenAt is timestamp
+        && data.lastSeenAt is timestamp
+        && data.installed is bool
+        && data.lastLang in ['uz', 'en', 'ru'];
+    }
+
+    match /appStatsDaily/{dateKey} {
+      allow get, list: if isAppAdmin();
+      allow create: if isVerifiedUser()
+        && isValidDailyKey(dateKey)
+        && isValidStatsDailyShape(incoming(), dateKey)
+        && incoming().updatedAt == request.time
+        && isValidInitialCounter(incoming(), 'activeUsers')
+        && isValidInitialCounter(incoming(), 'newUsers')
+        && isValidInitialCounter(incoming(), 'installs')
+        && isValidInitialCounter(incoming(), 'docsSaved')
+        && isValidInitialCounter(incoming(), 'photosSaved')
+        && isValidInitialCounter(incoming(), 'studioExports')
+        && isValidInitialCounter(incoming(), 'groupsCreated')
+        && isValidInitialCounter(incoming(), 'langUz')
+        && isValidInitialCounter(incoming(), 'langEn')
+        && isValidInitialCounter(incoming(), 'langRu');
+      allow update: if isVerifiedUser()
+        && isValidDailyKey(dateKey)
+        && isValidStatsDailyShape(incoming(), dateKey)
+        && incoming().dateKey == existing().dateKey
+        && incoming().updatedAt == request.time
+        && isValidCounterInc('activeUsers')
+        && isValidCounterInc('newUsers')
+        && isValidCounterInc('installs')
+        && isValidCounterInc('docsSaved')
+        && isValidCounterInc('photosSaved')
+        && isValidCounterInc('studioExports')
+        && isValidCounterInc('groupsCreated')
+        && isValidCounterInc('langUz')
+        && isValidCounterInc('langEn')
+        && isValidCounterInc('langRu');
+      allow delete: if false;
+    }
+
+    match /appStatsUsers/{userId} {
+      allow get: if isAppAdmin() || (isVerifiedUser() && isValidId(userId) && isOwner(userId));
+      allow list: if isAppAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidAppStatsUser(incoming(), userId)
+        && incoming().firstSeenAt == request.time
+        && incoming().lastSeenAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidAppStatsUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().firstSeenAt == existing().firstSeenAt
+        && incoming().lastSeenAt == request.time
+        && (existing().installed == false || incoming().installed == true)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lastSeenAt', 'installed', 'lastLang']);
+      allow delete: if false;
+    }
+  }
+}

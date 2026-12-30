@@ -1,0 +1,651 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Authenticated user display profile (no PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^https://[^\\s\"<>]+$"
+        },
+        "sharedGroupIds": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9_\\-]+$"
+          }
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Isolated PII profile (email and optional phone/contact).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "contact": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "updatedAt"]
+    },
+    "UserAppLock": {
+      "title": "UserAppLock",
+      "description": "Optional per-user app-lock password verifier stored strictly as salted PBKDF2-SHA256 hash (owner-only).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "salt": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64
+        },
+        "hash": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 128
+        },
+        "iterations": {
+          "type": "integer"
+        },
+        "autoLockMinutes": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "salt", "hash", "iterations", "autoLockMinutes", "updatedAt"]
+    },
+    "FamilyGroup": {
+      "title": "FamilyGroup",
+      "description": "A family document-sharing group.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "ownerId", "createdAt", "updatedAt"]
+    },
+    "GroupMember": {
+      "title": "GroupMember",
+      "description": "Member entry in a family group subcollection (no PII).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "member"]
+        },
+        "shareAllDocs": {
+          "type": "boolean"
+        },
+        "inviteCode": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "name", "role", "joinedAt"]
+    },
+    "GroupMembershipIndex": {
+      "title": "GroupMembershipIndex",
+      "description": "User-scoped index linking a user to their family groups.",
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "member"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["groupId", "groupName", "role", "joinedAt"]
+    },
+    "InviteRecord": {
+      "title": "InviteRecord",
+      "description": "Single-use expiring invite link/code for joining a family group (no invitee PII).",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "suggestedName": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "member"]
+        },
+        "invitedById": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invitedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "used": {
+          "type": "boolean"
+        },
+        "acceptedByUserId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "groupId",
+        "groupName",
+        "role",
+        "invitedById",
+        "invitedByName",
+        "used",
+        "createdAt",
+        "expiresAt"
+      ]
+    },
+    "DocumentMetadata": {
+      "title": "DocumentMetadata",
+      "description": "Compact metadata for a personal document stored under owner and category.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "categoryId": {
+          "type": "string",
+          "enum": [
+            "passports",
+            "birth_certs",
+            "marriage_certs",
+            "diplomas",
+            "property",
+            "photos",
+            "other"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$"
+        },
+        "issuedDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$"
+        },
+        "expiryDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$"
+        },
+        "docNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "pinfl": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^[0-9A-Za-z\\s-]{0,20}$"
+        },
+        "pageCount": {
+          "type": "integer"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 320
+        },
+        "imageWidth": {
+          "type": "integer"
+        },
+        "imageHeight": {
+          "type": "integer"
+        },
+        "sizeBytes": {
+          "type": "integer"
+        },
+        "originalSizeBytes": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "categoryId",
+        "title",
+        "imageWidth",
+        "imageHeight",
+        "sizeBytes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DocumentImage": {
+      "title": "DocumentImage",
+      "description": "Write-once compressed JPEG data URL separated from document metadata.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "categoryId": {
+          "type": "string",
+          "enum": [
+            "passports",
+            "birth_certs",
+            "marriage_certs",
+            "diplomas",
+            "property",
+            "photos",
+            "other"
+          ]
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 750000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "categoryId", "imageDataUrl", "createdAt"]
+    },
+    "PermissionGrant": {
+      "title": "PermissionGrant",
+      "description": "Deterministic expiring access grant for a document or category.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "granteeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["document", "category"]
+        },
+        "documentId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "categoryId": {
+          "type": "string",
+          "enum": [
+            "passports",
+            "birth_certs",
+            "marriage_certs",
+            "diplomas",
+            "property",
+            "photos",
+            "other"
+          ]
+        },
+        "documentTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "groupId",
+        "ownerId",
+        "granteeId",
+        "scope",
+        "categoryId",
+        "createdAt"
+      ]
+    },
+    "AccessLogEntry": {
+      "title": "AccessLogEntry",
+      "description": "Immutable audit record written when a family member views a shared document.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "documentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "documentTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "categoryId": {
+          "type": "string",
+          "enum": [
+            "passports",
+            "birth_certs",
+            "marriage_certs",
+            "diplomas",
+            "property",
+            "photos",
+            "other"
+          ]
+        },
+        "viewerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "viewerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "viewedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "groupId",
+        "ownerId",
+        "documentId",
+        "documentTitle",
+        "categoryId",
+        "viewerId",
+        "viewerName",
+        "viewedAt"
+      ]
+    },
+    "AppStatsDaily": {
+      "title": "AppStatsDaily",
+      "description": "Anonymous daily aggregate counters readable only by the app owner (no PII).",
+      "type": "object",
+      "properties": {
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "activeUsers": { "type": "integer" },
+        "newUsers": { "type": "integer" },
+        "installs": { "type": "integer" },
+        "docsSaved": { "type": "integer" },
+        "photosSaved": { "type": "integer" },
+        "studioExports": { "type": "integer" },
+        "groupsCreated": { "type": "integer" },
+        "langUz": { "type": "integer" },
+        "langEn": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "updatedAt"]
+    },
+    "AppStatsUser": {
+      "title": "AppStatsUser",
+      "description": "Anonymous per-user activity heartbeat readable only by the app owner (no email, name, or document data).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "firstSeenAt": { "type": "string", "format": "date-time" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "installed": { "type": "boolean" },
+        "lastLang": { "type": "string", "enum": ["uz", "en"] }
+      },
+      "required": ["uid", "firstSeenAt", "lastSeenAt", "installed", "lastLang"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "User display name and avatar URL (owner-only read/write, no PII)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "PII-isolated email and optional phone/contact (owner-only)."
+    },
+    "/users/{userId}/private/appLock": {
+      "schema": { "$ref": "#/entities/UserAppLock" },
+      "description": "Optional per-user PBKDF2-SHA256 app-lock password hash (owner-only)."
+    },
+    "/users/{userId}/groupMemberships/{groupId}": {
+      "schema": { "$ref": "#/entities/GroupMembershipIndex" },
+      "description": "User-scoped index of groups the user belongs to."
+    },
+    "/users/{ownerId}/categories/{categoryId}/documents/{docId}": {
+      "schema": { "$ref": "#/entities/DocumentMetadata" },
+      "description": "Compact document metadata scoped by owner and category."
+    },
+    "/users/{ownerId}/categories/{categoryId}/documentImages/{docId}": {
+      "schema": { "$ref": "#/entities/DocumentImage" },
+      "description": "Write-once compressed JPEG data URL guarded by the same rules as metadata."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/FamilyGroup" },
+      "description": "Family group root document."
+    },
+    "/groups/{groupId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/GroupMember" },
+      "description": "Family group membership subcollection (role and display name, no PII)."
+    },
+    "/invites/{code}": {
+      "schema": { "$ref": "#/entities/InviteRecord" },
+      "description": "Single-use expiring invite codes for joining family groups."
+    },
+    "/permissions/{permId}": {
+      "schema": { "$ref": "#/entities/PermissionGrant" },
+      "description": "Deterministic expiring document/category access grants."
+    },
+    "/accessLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AccessLogEntry" },
+      "description": "Immutable view history readable only by the document owner."
+    },
+    "/appStatsDaily/{dateKey}": {
+      "schema": { "$ref": "#/entities/AppStatsDaily" },
+      "description": "Anonymous daily aggregate counters readable strictly by the app owner."
+    },
+    "/appStatsUsers/{userId}": {
+      "schema": { "$ref": "#/entities/AppStatsUser" },
+      "description": "Anonymous user activity heartbeat (no PII) listable strictly by the app owner."
+    }
+  }
+}
